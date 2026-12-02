@@ -98,6 +98,9 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
         ExportCoordinator.setActiveSlideProvider(this);
         PeriodSchedule.scheduleNextAlarm(this);
         ExportCoordinator.sweepJunkAsync(this);
+        if (UploadQueueManager.isOnline(this) && UploadConfig.isBridgeConfigured(this)) {
+            UploadQueueManager.tryUploadPendingAsync(this);
+        }
     }
 
     @Override
@@ -150,6 +153,19 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
     @Override
     public SlideData snapshotLiveSlide() {
         return boardView != null ? boardView.snapshotCurrentSlide() : null;
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_STORAGE && grantResults != null && grantResults.length > 0) {
+            if (grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                PeriodSchedule.catchUpMissedSlotIfNeeded(this);
+                if (UploadQueueManager.isOnline(this) && UploadConfig.isBridgeConfigured(this)) {
+                    UploadQueueManager.tryUploadPendingAsync(this);
+                }
+            }
+        }
     }
 
     private void buildUi() {
@@ -524,32 +540,18 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
                 ? "Auto-upload via private Apps Script bridge (retries when hotspot returns)"
                 : "Local Outbox mode (ready for FolderSync / Autosync or Apps Script bridge)";
 
-        String msg = "Timezone: IST (Asia/Kolkata)
-"
-                + "Active Days: Monday – Friday
-
-"
-                + "Period PDF Chunks (1 PDF per period):
-"
-                + "  • 10:35 AM -> {date}_Period1.pdf
-"
-                + "  • 11:15 AM -> {date}_Period2.pdf
-"
-                + "  •  1:00 PM -> {date}_Period3.pdf
-"
-                + "  •  2:30 PM -> {date}_Period4.pdf
-"
-                + "  •  3:10 PM -> {date}_Period5.pdf
-"
-                + "  • After 3:10 PM / Sat-Sun -> {date}_otherTeacherJunk.pdf (local only)
-
-"
-                + "Next Trigger: " + next.label + " (" + PeriodSchedule.formatIst(next.triggerAtMs) + ")
-"
-                + "Blank Pages: Automatically removed
-"
-                + "Outbox Folder: " + outboxPath + "
-"
+        String msg = "Timezone: IST (Asia/Kolkata)\n"
+                + "Active Days: Monday - Friday\n\n"
+                + "Period PDF Chunks (1 PDF per period):\n"
+                + "  - 10:35 AM -> {date}_Period1.pdf\n"
+                + "  - 11:15 AM -> {date}_Period2.pdf\n"
+                + "  -  1:00 PM -> {date}_Period3.pdf\n"
+                + "  -  2:30 PM -> {date}_Period4.pdf\n"
+                + "  -  3:10 PM -> {date}_Period5.pdf\n"
+                + "  - After 3:10 PM / Sat-Sun -> {date}_otherTeacherJunk.pdf (local only)\n\n"
+                + "Next Trigger: " + next.label + " (" + PeriodSchedule.formatIst(next.triggerAtMs) + ")\n"
+                + "Blank Pages: Automatically removed\n"
+                + "Outbox Folder: " + outboxPath + "\n"
                 + "Upload Mode: " + mode;
 
         showSafeDialog(new AlertDialog.Builder(this)
@@ -565,33 +567,26 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
         sdf.setTimeZone(PeriodSchedule.IST);
 
         StringBuilder sb = new StringBuilder();
-        sb.append("Outbox: ").append(PdfExporter.resolveOutboxDir(this).getAbsolutePath()).append("
-");
-        sb.append("Network: ").append(UploadQueueManager.isOnline(this) ? "Online" : "Offline (uploads queued)").append("
-");
-        sb.append("Pending uploads: ").append(db.countPending()).append("
-
-");
+        sb.append("Outbox: ").append(PdfExporter.resolveOutboxDir(this).getAbsolutePath()).append("\n");
+        sb.append("Network: ").append(UploadQueueManager.isOnline(this) ? "Online" : "Offline (uploads queued)").append("\n");
+        sb.append("Pending uploads: ").append(db.countPending()).append("\n\n");
 
         if (logs.isEmpty()) {
-            sb.append("No PDFs exported yet. Write on slides and tap '+' — PDFs generate automatically at each Mon-Fri IST slot or via 'Export PDF now'.");
+            sb.append("No PDFs exported yet. Write on slides and tap '+' - PDFs generate automatically at each Mon-Fri IST slot or via 'Export PDF now'.");
         } else {
             for (int i = 0; i < logs.size(); i++) {
                 ExportLogDb.LogEntry e = logs.get(i);
                 sb.append(sdf.format(new Date(e.createdAt)))
                         .append(" | ").append(e.filename)
                         .append(" (").append(e.pageCount).append("p)")
-                        .append("
-   Status: ").append(e.uploadStatus);
+                        .append("\n   Status: ").append(e.uploadStatus);
                 if (e.retryCount > 0) {
                     sb.append(" [retries=").append(e.retryCount).append("]");
                 }
                 if (e.lastError != null && !e.lastError.isEmpty()) {
-                    sb.append(" — ").append(e.lastError);
+                    sb.append(" - ").append(e.lastError);
                 }
-                sb.append("
-
-");
+                sb.append("\n\n");
             }
         }
 
@@ -744,13 +739,14 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
         try {
             ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
             if (cm == null) return;
+            final Context appCtx = getApplicationContext();
             NetworkRequest req = new NetworkRequest.Builder()
                     .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                     .build();
             networkCallback = new ConnectivityManager.NetworkCallback() {
                 @Override
                 public void onAvailable(Network network) {
-                    UploadQueueManager.tryUploadPendingAsync(MainActivity.this);
+                    UploadQueueManager.tryUploadPendingAsync(appCtx);
                 }
             };
             cm.registerNetworkCallback(req, networkCallback);
