@@ -1,0 +1,75 @@
+name: Build Signed SensesLiteBoard APK
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Prepare signing keystore (Secret or Auto-generated test key)
+        id: keystore
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "Using persistent release keystore from GitHub Secrets."
+            echo "$KEYSTORE_BASE64" | base64 -d > "$GITHUB_WORKSPACE/release.keystore"
+            echo "RELEASE_STORE_FILE=$GITHUB_WORKSPACE/release.keystore" >> "$GITHUB_ENV"
+            echo "RELEASE_STORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "RELEASE_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "RELEASE_KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+          else
+            echo "No KEYSTORE_BASE64 secret found. Generating a valid v1+v2 test keystore."
+            keytool -genkeypair -v               -keystore "$GITHUB_WORKSPACE/release.keystore"               -storetype PKCS12               -keyalg RSA               -keysize 2048               -validity 10000               -alias liteboard               -storepass liteboard123               -keypass liteboard123               -dname "CN=SensesLiteBoard, OU=Classroom, O=Teacher, L=Bhopal, ST=MP, C=IN"
+            echo "RELEASE_STORE_FILE=$GITHUB_WORKSPACE/release.keystore" >> "$GITHUB_ENV"
+            echo "RELEASE_STORE_PASSWORD=liteboard123" >> "$GITHUB_ENV"
+            echo "RELEASE_KEY_ALIAS=liteboard" >> "$GITHUB_ENV"
+            echo "RELEASE_KEY_PASSWORD=liteboard123" >> "$GITHUB_ENV"
+          fi
+
+      - name: Assemble signed release APK
+        run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Verify APK signature (v1 + v2 for Android 8.0 API 26)
+        shell: bash
+        run: |
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          ls -lh "$APK_PATH"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)"
+          "$APKSIGNER" verify --verbose --print-certs "$APK_PATH"
+          mkdir -p dist
+          cp "$APK_PATH" dist/SensesLiteBoard-v1.1.0-m1.1-signed.apk
+          sha256sum dist/SensesLiteBoard-v1.1.0-m1.1-signed.apk > dist/SensesLiteBoard-v1.1.0-m1.1-signed.apk.sha256
+
+      - name: Upload signed APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SensesLiteBoard-Milestone1.1-APK
+          path: |
+            dist/SensesLiteBoard-v1.1.0-m1.1-signed.apk
+            dist/SensesLiteBoard-v1.1.0-m1.1-signed.apk.sha256
+          retention-days: 30

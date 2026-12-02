@@ -1,0 +1,217 @@
+package com.classroom.liteboard.storage;
+
+import android.content.ContentValues;
+import android.content.Context;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteOpenHelper;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Persistent SQLite log of generated PDFs and Google Drive upload state.
+ * Tracks regular periods separately from JUNK_LOCAL_ONLY (after-3:10 PM other-teacher slides).
+ */
+public final class ExportLogDb extends SQLiteOpenHelper {
+    private static final String DB_NAME = "liteboard_exports.db";
+    private static final int DB_VERSION = 1;
+    private static final String TABLE = "export_log";
+
+    public static final String STATUS_PENDING = "PENDING";
+    public static final String STATUS_UPLOADED = "UPLOADED";
+    public static final String STATUS_FAILED = "FAILED";
+    public static final String STATUS_LOCAL_ONLY = "LOCAL_ONLY";
+    public static final String STATUS_JUNK_LOCAL_ONLY = "JUNK_LOCAL_ONLY";
+
+    private static volatile ExportLogDb instance;
+
+    public static final class LogEntry {
+        public final long id;
+        public final String filename;
+        public final String localPath;
+        public final String periodLabel;
+        public final int pageCount;
+        public final String sha256;
+        public final long createdAt;
+        public final String uploadStatus;
+        public final int retryCount;
+        public final String lastError;
+        public final long uploadedAt;
+
+        public LogEntry(long id, String filename, String localPath, String periodLabel,
+                        int pageCount, String sha256, long createdAt, String uploadStatus,
+                        int retryCount, String lastError, long uploadedAt) {
+            this.id = id;
+            this.filename = filename;
+            this.localPath = localPath;
+            this.periodLabel = periodLabel;
+            this.pageCount = pageCount;
+            this.sha256 = sha256;
+            this.createdAt = createdAt;
+            this.uploadStatus = uploadStatus;
+            this.retryCount = retryCount;
+            this.lastError = lastError;
+            this.uploadedAt = uploadedAt;
+        }
+    }
+
+    public static ExportLogDb getInstance(Context context) {
+        if (instance == null) {
+            synchronized (ExportLogDb.class) {
+                if (instance == null) {
+                    instance = new ExportLogDb(context.getApplicationContext());
+                }
+            }
+        }
+        return instance;
+    }
+
+    private ExportLogDb(Context context) {
+        super(context, DB_NAME, null, DB_VERSION);
+    }
+
+    @Override
+    public void onCreate(SQLiteDatabase db) {
+        db.execSQL(
+                "CREATE TABLE " + TABLE + " ("
+                        + "_id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                        + "filename TEXT NOT NULL,"
+                        + "local_path TEXT NOT NULL,"
+                        + "period_label TEXT NOT NULL,"
+                        + "page_count INTEGER NOT NULL,"
+                        + "sha256 TEXT NOT NULL,"
+                        + "created_at INTEGER NOT NULL,"
+                        + "upload_status TEXT NOT NULL,"
+                        + "retry_count INTEGER NOT NULL DEFAULT 0,"
+                        + "last_error TEXT,"
+                        + "uploaded_at INTEGER NOT NULL DEFAULT 0"
+                        + ");"
+        );
+        db.execSQL("CREATE INDEX idx_export_sha ON " + TABLE + "(sha256);");
+        db.execSQL("CREATE INDEX idx_export_status ON " + TABLE + "(upload_status);");
+    }
+
+    @Override
+    public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+    }
+
+    public synchronized boolean isDuplicateSha(String sha256) {
+        if (sha256 == null || sha256.isEmpty()) return false;
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT 1 FROM " + TABLE + " WHERE sha256=? AND upload_status=? LIMIT 1",
+                new String[]{sha256, STATUS_UPLOADED})) {
+            return c.moveToFirst();
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
+    public synchronized long insertExport(String filename, String localPath, String periodLabel,
+                                          int pageCount, String sha256, String initialStatus) {
+        try {
+            ContentValues cv = new ContentValues();
+            cv.put("filename", filename);
+            cv.put("local_path", localPath);
+            cv.put("period_label", periodLabel);
+            cv.put("page_count", pageCount);
+            cv.put("sha256", sha256);
+            cv.put("created_at", System.currentTimeMillis());
+            cv.put("upload_status", initialStatus);
+            cv.put("retry_count", 0);
+            cv.put("last_error", "");
+            cv.put("uploaded_at", 0L);
+            return getWritableDatabase().insert(TABLE, null, cv);
+        } catch (Throwable e) {
+            return -1L;
+        }
+    }
+
+    public synchronized List<LogEntry> getPendingUploads(int maxRetries) {
+        List<LogEntry> out = new ArrayList<>();
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT _id,filename,local_path,period_label,page_count,sha256,created_at,upload_status,retry_count,last_error,uploaded_at "
+                        + "FROM " + TABLE
+                        + " WHERE (upload_status=? OR upload_status=?) AND retry_count < ? ORDER BY created_at ASC",
+                new String[]{STATUS_PENDING, STATUS_FAILED, Integer.toString(maxRetries)})) {
+            while (c.moveToNext()) {
+                out.add(readCursor(c));
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    public synchronized List<LogEntry> getRecentLogs(int limit) {
+        List<LogEntry> out = new ArrayList<>();
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT _id,filename,local_path,period_label,page_count,sha256,created_at,upload_status,retry_count,last_error,uploaded_at "
+                        + "FROM " + TABLE + " ORDER BY created_at DESC LIMIT ?",
+                new String[]{Integer.toString(limit)})) {
+            while (c.moveToNext()) {
+                out.add(readCursor(c));
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    public synchronized int countPending() {
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT COUNT(*) FROM " + TABLE + " WHERE upload_status=? OR upload_status=?",
+                new String[]{STATUS_PENDING, STATUS_FAILED})) {
+            return c.moveToFirst() ? c.getInt(0) : 0;
+        } catch (Throwable e) {
+            return 0;
+        }
+    }
+
+    public synchronized void markUploaded(long id) {
+        try {
+            ContentValues cv = new ContentValues();
+            cv.put("upload_status", STATUS_UPLOADED);
+            cv.put("last_error", "");
+            cv.put("uploaded_at", System.currentTimeMillis());
+            getWritableDatabase().update(TABLE, cv, "_id=?", new String[]{Long.toString(id)});
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public synchronized void markFailed(long id, int nextRetryCount, String error) {
+        try {
+            ContentValues cv = new ContentValues();
+            cv.put("upload_status", STATUS_FAILED);
+            cv.put("retry_count", nextRetryCount);
+            cv.put("last_error", error != null ? error : "Upload error");
+            getWritableDatabase().update(TABLE, cv, "_id=?", new String[]{Long.toString(id)});
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public synchronized void resetFailedToPending() {
+        try {
+            ContentValues cv = new ContentValues();
+            cv.put("upload_status", STATUS_PENDING);
+            cv.put("retry_count", 0);
+            // Note: JUNK_LOCAL_ONLY entries are deliberately excluded so other teachers' junk never uploads
+            getWritableDatabase().update(TABLE, cv, "upload_status=? OR upload_status=?",
+                    new String[]{STATUS_FAILED, STATUS_LOCAL_ONLY});
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static LogEntry readCursor(Cursor c) {
+        return new LogEntry(
+                c.getLong(0),
+                c.getString(1),
+                c.getString(2),
+                c.getString(3),
+                c.getInt(4),
+                c.getString(5),
+                c.getLong(6),
+                c.getString(7),
+                c.getInt(8),
+                c.getString(9),
+                c.getLong(10)
+        );
+    }
+}

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="launcher_bg">#2F3A3A</color>
+    <color name="board_default_bg">#333E3E</color>
+    <color name="toolbar_btn_bg">#CC262A2D</color>
+    <color name="toolbar_btn_active">#FF3B8AF7</color>
+    <color name="popup_bg">#F22B2F33</color>
+    <color name="popup_header_bg">#FF23272A</color>
+    <color name="text_primary">#FFFFFFFF</color>
+    <color name="text_secondary">#FFB0BEC5</color>
+</resources>
