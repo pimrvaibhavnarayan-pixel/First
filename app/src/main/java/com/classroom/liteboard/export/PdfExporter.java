@@ -19,11 +19,8 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Streams one saved vector slide at a time into Android's built-in PdfDocument.
- * - Peak RAM stays minimal (~3-5 MB) and blank slides are stripped automatically.
- * - Uses clean date + period naming:
- *     2026-12-02_Period1.pdf ... 2026-12-02_Period5.pdf
- *     2026-12-02_otherTeacherJunk.pdf (anything written after 3:10 PM IST or on weekends)
+ * Streams one saved vector .slb slide at a time from a Period folder into Android's PdfDocument.
+ * Includes deleted_*.slb recovery snapshots so mistakenly cleared notes are still exported in the PDF.
  */
 public final class PdfExporter {
     public static final float VIRTUAL_W = 1920f;
@@ -36,13 +33,13 @@ public final class PdfExporter {
         public final File file;
         public final int pageCount;
         public final String sha256;
-        public final List<String> exportedSlideIds;
+        public final List<File> exportedFiles;
 
-        public ExportResult(File file, int pageCount, String sha256, List<String> exportedSlideIds) {
+        public ExportResult(File file, int pageCount, String sha256, List<File> exportedFiles) {
             this.file = file;
             this.pageCount = pageCount;
             this.sha256 = sha256;
-            this.exportedSlideIds = exportedSlideIds;
+            this.exportedFiles = exportedFiles;
         }
     }
 
@@ -60,9 +57,7 @@ public final class PdfExporter {
 
     private static boolean canWriteDirectory(File dir) {
         try {
-            if (!dir.exists() && !dir.mkdirs()) {
-                return false;
-            }
+            if (!dir.exists() && !dir.mkdirs()) return false;
             File probe = new File(dir, ".write_test");
             if (probe.createNewFile()) {
                 probe.delete();
@@ -74,15 +69,15 @@ public final class PdfExporter {
         }
     }
 
-    public static ExportResult exportSlideList(Context context, SlideRepository repo,
-                                               List<SlideRepository.SlideMeta> candidates,
-                                               String istDateYmd, String fileTag) throws IOException {
-        if (candidates == null || candidates.isEmpty()) {
+    public static ExportResult exportSlideFiles(Context context, SlideRepository repo,
+                                                List<File> slideFiles, String periodFolder,
+                                                String istDateYmd, String fileTag) throws IOException {
+        if (slideFiles == null || slideFiles.isEmpty()) {
             return null;
         }
 
         PdfDocument doc = new PdfDocument();
-        List<String> exportedIds = new ArrayList<>();
+        List<File> includedFiles = new ArrayList<>();
         Paint bgPaint = new Paint();
         Paint gridPaint = new Paint();
         gridPaint.setColor(0x16FFFFFF);
@@ -95,11 +90,11 @@ public final class PdfExporter {
 
         int pdfPageNum = 0;
         try {
-            for (int i = 0; i < candidates.size(); i++) {
-                SlideRepository.SlideMeta meta = candidates.get(i);
-                SlideData slide = repo.loadSlide(meta.slideId);
+            for (int i = 0; i < slideFiles.size(); i++) {
+                File f = slideFiles.get(i);
+                SlideData slide = repo.readSlideFile(f, f.getName(), periodFolder, f.getName(), true);
                 if (slide == null || !slide.hasVisibleInk()) {
-                    continue; // Strictly strip any blank page
+                    continue;
                 }
 
                 pdfPageNum++;
@@ -125,16 +120,8 @@ public final class PdfExporter {
                 for (int sIdx = 0; sIdx < slide.strokes.size(); sIdx++) {
                     Stroke st = slide.strokes.get(sIdx);
                     if (st == null || st.count == 0) continue;
-                    if (st.type == Stroke.TYPE_AREA_ERASER) {
-                        strokePaint.setColor(slide.backgroundColor);
-                        strokePaint.setAlpha(255);
-                    } else if (st.type == Stroke.TYPE_THICK_PEN) {
-                        strokePaint.setColor(st.color);
-                        strokePaint.setAlpha(215);
-                    } else {
-                        strokePaint.setColor(st.color);
-                        strokePaint.setAlpha(255);
-                    }
+                    strokePaint.setColor(st.color);
+                    strokePaint.setAlpha(st.type == Stroke.TYPE_THICK_PEN ? 215 : 255);
                     strokePaint.setStrokeWidth(st.width);
                     st.buildPath(reusablePath);
                     canvas.drawPath(reusablePath, strokePaint);
@@ -142,7 +129,7 @@ public final class PdfExporter {
 
                 canvas.restore();
                 doc.finishPage(page);
-                exportedIds.add(slide.slideId);
+                includedFiles.add(f);
             }
 
             if (pdfPageNum == 0) {
@@ -174,7 +161,7 @@ public final class PdfExporter {
             }
 
             String sha = computeSha256(outFile);
-            return new ExportResult(outFile, pdfPageNum, sha, exportedIds);
+            return new ExportResult(outFile, pdfPageNum, sha, includedFiles);
         } catch (OutOfMemoryError oom) {
             throw new IOException("Low memory during PDF generation", oom);
         } finally {

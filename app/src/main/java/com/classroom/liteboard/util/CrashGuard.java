@@ -2,7 +2,6 @@ package com.classroom.liteboard.util;
 
 import android.content.Context;
 import com.classroom.liteboard.export.ExportCoordinator;
-import com.classroom.liteboard.export.PdfExporter;
 import com.classroom.liteboard.model.SlideData;
 import com.classroom.liteboard.storage.SlideRepository;
 import java.io.File;
@@ -14,8 +13,8 @@ import java.util.Locale;
 import java.util.TimeZone;
 
 /**
- * Last-resort crash handler: saves the active slide and writes a diagnostic stack trace
- * to /sdcard/SensesNotes/crash_log.txt before letting Android finish the process cleanly.
+ * Last-resort crash handler: saves the active slide atomically into its period folder
+ * and writes a diagnostic stack trace to /sdcard/SensesNotes/Logs/crash_log.txt.
  */
 public final class CrashGuard {
     private static volatile boolean installed = false;
@@ -32,17 +31,14 @@ public final class CrashGuard {
             @Override
             public void uncaughtException(Thread t, Throwable e) {
                 try {
-                    // Best-effort save of the teacher's live slide so zero writing is lost
                     SlideData live = ExportCoordinator.safeSnapshotLiveSlide();
-                    if (live != null) {
-                        SlideRepository.getInstance(appCtx).saveSlideBlocking(live);
+                    if (live != null && live.hasVisibleInk()) {
+                        SlideRepository.getInstance(appCtx).saveSlideBlocking(live, true);
                     }
                 } catch (Throwable ignored) {
                 }
                 try {
-                    File outbox = PdfExporter.resolveOutboxDir(appCtx);
-                    File logDir = outbox.getParentFile() != null ? outbox.getParentFile() : outbox;
-                    if (!logDir.exists()) logDir.mkdirs();
+                    File logDir = DailyFileLogger.resolveLogsDir(appCtx);
                     File crashFile = new File(logDir, "crash_log.txt");
                     SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss 'IST'", Locale.US);
                     sdf.setTimeZone(TimeZone.getTimeZone("Asia/Kolkata"));

@@ -7,6 +7,8 @@ import com.classroom.liteboard.storage.ExportLogDb;
 import com.classroom.liteboard.storage.SlideRepository;
 import com.classroom.liteboard.upload.UploadConfig;
 import com.classroom.liteboard.upload.UploadQueueManager;
+import com.classroom.liteboard.util.DailyFileLogger;
+import java.io.File;
 import java.lang.ref.WeakReference;
 import java.util.List;
 import java.util.Map;
@@ -16,10 +18,10 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Thread-safe, zero-freeze background PDF export coordinator.
- * - Guarantees all '+' async slide saves are flushed before exporting.
- * - Strictly isolates slides written after 3:10 PM IST (or on weekends / prior days) into
- *   {date}_otherTeacherJunk.pdf so Period 1-5 PDFs stay 100% pure.
+ * Coordinates period-folder-based PDF bundling, daily .txt logging, and offline upload queueing.
+ * - Period folders (/sdcard/SensesNotes/Periods/Period1..5) are the source of truth.
+ * - Includes deleted_*.slb recovery snapshots in the generated PDF.
+ * - Never uploads raw .slb files; uploads only the final generated PDF.
  */
 public final class ExportCoordinator {
     public interface ActiveSlideProvider {
@@ -109,93 +111,111 @@ public final class ExportCoordinator {
         }
         try {
             SlideRepository repo = SlideRepository.getInstance(appCtx);
+            ExportLogDb db = ExportLogDb.getInstance(appCtx);
 
-            // 1. Wait for any queued '+' slide writes and silently snapshot the active slide
+            // 1. Flush queued I/O and save active slide (even if <15 strokes, if it has ink)
             repo.flushPendingIoBlocking();
             SlideData liveSnapshot = safeSnapshotLiveSlide();
-            if (liveSnapshot != null) {
-                repo.saveSlideBlocking(liveSnapshot);
+            if (liveSnapshot != null && liveSnapshot.hasVisibleInk()) {
+                repo.saveSlideBlocking(liveSnapshot, !liveSnapshot.isFinalized);
             }
 
             long nowMs = System.currentTimeMillis();
             String todayIst = PeriodSchedule.formatIstDate(nowMs);
 
-            // 2. Always isolate prior-day, weekend, or after-3:10 PM slides into {date}_otherTeacherJunk.pdf first
-            int junkExportedCount = sweepJunkSlidesBlocking(appCtx, repo);
+            // 2. Sweep any after-hours / weekend junk slides into {date}_otherTeacherJunk.pdf
+            int junkPages = sweepJunkSlidesBlocking(appCtx, repo);
 
-            // If this trigger IS the after-hours junk slot (or manual export after 3:10 PM / weekend), we're done
             boolean isJunkTrigger = PeriodSchedule.LABEL_JUNK.equals(periodLabel)
-                    || ("Manual".equals(periodLabel) && PeriodSchedule.isAfterHoursOrWeekend(nowMs));
+                    || ("Manual".equals(periodLabel) && PeriodSchedule.isAfterHoursOrWeekend(appCtx, nowMs));
             if (isJunkTrigger) {
                 UploadQueueManager.tryUploadPendingAsync(appCtx);
-                if (junkExportedCount > 0) {
-                    return "Saved " + todayIst + "_" + PeriodSchedule.LABEL_JUNK + ".pdf (" + junkExportedCount + " pages)";
+                if (junkPages > 0) {
+                    return "Saved " + todayIst + "_" + PeriodSchedule.LABEL_JUNK + ".pdf (" + junkPages + " pages)";
                 }
                 return "No after-hours slides to export";
             }
 
-            // 3. Export strictly today's regular-period chunk (Period1..Period5)
-            List<SlideRepository.SlideMeta> regularSlides = repo.listPendingRegularSlidesForDate(todayIst);
-            if (regularSlides.isEmpty()) {
+            // 3. Resolve the target period folder and time window [periodStart, periodEnd]
+            String resolvedPeriod = "Manual".equals(periodLabel)
+                    ? PeriodSchedule.resolvePeriodFolder(appCtx, nowMs)
+                    : periodLabel;
+            PeriodSchedule.TimeWindow win = PeriodSchedule.computeWindowForPeriod(appCtx, resolvedPeriod, nowMs);
+
+            List<File> periodFiles = repo.listPeriodFolderFilesForWindow(win.periodFolder, win.startMs, win.endMs);
+            if (periodFiles.isEmpty()) {
                 UploadQueueManager.tryUploadPendingAsync(appCtx);
-                if (junkExportedCount > 0) {
-                    return "Saved prior after-hours slides as otherTeacherJunk (" + junkExportedCount + "p)";
-                }
-                return "No new non-blank slides for " + periodLabel;
+                return "No new non-blank slides for " + resolvedPeriod;
             }
 
-            PdfExporter.ExportResult res = PdfExporter.exportSlideList(appCtx, repo, regularSlides, todayIst, periodLabel);
+            // Check if at least one file in this period window is new/modified since last export
+            boolean anyUnexported = false;
+            for (int i = 0; i < periodFiles.size(); i++) {
+                File f = periodFiles.get(i);
+                if (!db.isSlideFileAlreadyExported(f.getAbsolutePath(), f.lastModified())) {
+                    anyUnexported = true;
+                    break;
+                }
+            }
+            if (!anyUnexported && !"Manual".equals(periodLabel)) {
+                UploadQueueManager.tryUploadPendingAsync(appCtx);
+                return "Already exported " + resolvedPeriod;
+            }
+
+            PdfExporter.ExportResult res = PdfExporter.exportSlideFiles(
+                    appCtx, repo, periodFiles, win.periodFolder, win.istDateYmd, resolvedPeriod);
             if (res == null) {
                 UploadQueueManager.tryUploadPendingAsync(appCtx);
-                return "No new non-blank slides for " + periodLabel;
+                return "No non-blank slides for " + resolvedPeriod;
             }
 
-            repo.markSlidesExported(res.exportedSlideIds, System.currentTimeMillis());
+            db.markSlideFilesExported(res.exportedFiles);
+
+            if (db.hasPendingOrUploadedSha(res.sha256)) {
+                DailyFileLogger.logAsync(appCtx, resolvedPeriod, res.file.getName(), "DUPLICATE_PDF_SKIPPED", "");
+                UploadQueueManager.tryUploadPendingAsync(appCtx);
+                return "Saved " + res.file.getName() + " (already queued/uploaded)";
+            }
 
             String initialStatus = UploadConfig.isBridgeConfigured(appCtx)
                     ? ExportLogDb.STATUS_PENDING
                     : ExportLogDb.STATUS_LOCAL_ONLY;
 
-            ExportLogDb.getInstance(appCtx).insertExport(
+            db.insertExport(
                     res.file.getName(),
                     res.file.getAbsolutePath(),
-                    periodLabel,
+                    resolvedPeriod,
                     res.pageCount,
                     res.sha256,
                     initialStatus
             );
+            DailyFileLogger.logAsync(appCtx, resolvedPeriod, res.file.getName(), "PDF_CREATED_" + initialStatus, "");
 
             UploadQueueManager.tryUploadPendingAsync(appCtx);
             return "Saved " + res.file.getName() + " (" + res.pageCount + " pages)";
         } catch (Throwable e) {
+            DailyFileLogger.logAsync(appCtx, periodLabel, "-", "EXPORT_ERROR", e.getClass().getSimpleName());
             return "Export failed: " + e.getMessage();
         } finally {
             BUSY.set(false);
         }
     }
 
-    /**
-     * Sweeps any unexported slides written after 3:10 PM IST, on weekends, or on earlier dates
-     * into {originalDate}_otherTeacherJunk.pdf, tagged JUNK_LOCAL_ONLY so they never contaminate
-     * regular period PDFs or upload to students' Drive.
-     */
     private static int sweepJunkSlidesBlocking(Context appCtx, SlideRepository repo) {
         int totalPages = 0;
-        String todayIst = PeriodSchedule.formatIstDate(System.currentTimeMillis());
-        Map<String, List<SlideRepository.SlideMeta>> junkByDate = repo.groupPendingJunkSlidesByIstDate(todayIst);
-        if (junkByDate.isEmpty()) {
-            return 0;
-        }
         ExportLogDb db = ExportLogDb.getInstance(appCtx);
-        for (Map.Entry<String, List<SlideRepository.SlideMeta>> entry : junkByDate.entrySet()) {
-            String slideDateYmd = entry.getKey();
-            List<SlideRepository.SlideMeta> slides = entry.getValue();
-            if (slides == null || slides.isEmpty()) continue;
+        Map<String, List<File>> junkByDate = repo.groupJunkFilesByIstDate(db);
+        if (junkByDate.isEmpty()) return 0;
+
+        for (Map.Entry<String, List<File>> entry : junkByDate.entrySet()) {
+            String ymd = entry.getKey();
+            List<File> files = entry.getValue();
+            if (files == null || files.isEmpty()) continue;
             try {
-                PdfExporter.ExportResult res = PdfExporter.exportSlideList(
-                        appCtx, repo, slides, slideDateYmd, PeriodSchedule.LABEL_JUNK);
+                PdfExporter.ExportResult res = PdfExporter.exportSlideFiles(
+                        appCtx, repo, files, PeriodSchedule.FOLDER_JUNK, ymd, PeriodSchedule.LABEL_JUNK);
                 if (res != null) {
-                    repo.markSlidesExported(res.exportedSlideIds, System.currentTimeMillis());
+                    db.markSlideFilesExported(res.exportedFiles);
                     db.insertExport(
                             res.file.getName(),
                             res.file.getAbsolutePath(),
@@ -204,6 +224,7 @@ public final class ExportCoordinator {
                             res.sha256,
                             ExportLogDb.STATUS_JUNK_LOCAL_ONLY
                     );
+                    DailyFileLogger.logAsync(appCtx, PeriodSchedule.LABEL_JUNK, res.file.getName(), "JUNK_LOCAL_SAVED", "");
                     totalPages += res.pageCount;
                 }
             } catch (Throwable ignored) {

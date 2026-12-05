@@ -1,23 +1,15 @@
-# SensesLiteBoard — Milestone 1.1 (Stability & After-Hours Junk Isolation)
+# SensesLiteBoard — Milestone 1.2
 
-Ultra-lightweight, crash-hardened native Android whiteboard for the **Senses 75IP1000** interactive panel (**Android 8.0.0 / API 26**, ARM64, ~512 MB free RAM).
+Ultra-lightweight, crash-hardened native Android whiteboard (`com.classroom.liteboard`) for the **Senses 75IP1000** interactive panel (**Android 8.0.0 / API 26**, ARM64, ~512 MB free RAM).
 
-## What Changed in Milestone 1.1
+## Milestone 1.2 Highlights
 
-1. **RAM Optimization & Crash Prevention (Icons Unchanged)**
-   - Cut backing bitmap RAM in half by switching to `RGB_565` (~4.1 MB at 1080p vs. ~8.3 MB) with automatic OOM tier fallback (`1920x1080 -> 1280x720 -> 960x540 -> direct vector draw`).
-   - Added `strokeLock` synchronization across `onTouchEvent`, `onDraw`, and background `snapshotCurrentSlide()` so scheduled exports firing mid-stroke can never cause array/concurrency crashes.
-   - Added `flushPendingIoBlocking()` barrier before every export so async `+` slide saves are always on disk before PDF generation starts.
-   - Added `onTrimMemory()` / `onLowMemory()` undo-stack trimming, `MAX_POINTS_PER_STROKE` seamless rollover, corrupt `.slb` tail recovery, `BadTokenException`-safe popups/dialogs, and `CrashGuard` emergency slide flush + `/sdcard/SensesNotes/crash_log.txt`.
-2. **Strict Period Chunking + `{date}_otherTeacherJunk.pdf`**
-   - Mon–Fri IST period exports save cleanly into `/sdcard/SensesNotes/Outbox/`:
-     - `YYYY-MM-DD_Period1.pdf` (10:35 AM)
-     - `YYYY-MM-DD_Period2.pdf` (11:15 AM)
-     - `YYYY-MM-DD_Period3.pdf` (1:00 PM)
-     - `YYYY-MM-DD_Period4.pdf` (2:30 PM)
-     - `YYYY-MM-DD_Period5.pdf` (3:10 PM)
-   - Anything written **after 3:10 PM IST** (or on weekends / leftover from an earlier date) is automatically isolated into `{originalDate}_otherTeacherJunk.pdf` at the 4:45 PM sweep AND on boot / before Period 1, tagged `JUNK_LOCAL_ONLY` so it never contaminates your morning periods or uploads to students' Drive.
+1. **Ink-Only Square Area Eraser & Palm Erasing**: Vector segment clipping erases only ink strokes—never background color or grid lines. Visible thin transparent square outline follows the finger/stylus across 3 sizes (**Small**, **Medium/Default**, **Large**). Palm/hand contact erases ink in any tool/mode while prioritizing 3 small fingers in 3-finger writing mode.
+2. **Pen Thicknesses & Low-RAM Preference Memory**: 7 Thin Pen levels (`1.8` to `18.0`, with `3.0` as level 2) and 4 Thick Pen levels (`16.0` to `52.0`), persisted immediately in `<1 KB` `SharedPreferences`.
+3. **1-Finger vs. 3-Finger Writing Toggle**: 1-finger mode supports writing, standard pinch-to-zoom (spread = zoom in, pinch = zoom out), and two-finger panning in all directions; 3-finger mode tracks up to 3 independent simultaneous strokes by `pointerId` with pinch/pan disabled.
+4. **PIN `1422` Teacher Export Settings & Editable Timetable**: Hides export, schedule, log, and Drive options from the normal UI. Inside **Menu → Export settings (PIN 1422)**, teachers can trigger manual export, **edit Mon–Fri IST period times** without rebuilding the app, configure the Google Drive bridge, and retry queued uploads. Daily `.txt` logs write to `/sdcard/SensesNotes/Logs/YYYY-MM-DD_log.txt`.
+5. **Dynamic Period-Folder Saving & Non-Destructive Trash**: Fixed folders `/sdcard/SensesNotes/Periods/Period1`..`Period5` + `OtherTeacherJunk`. New slides auto-save after `>15` strokes every 4.5 minutes (replacing timestamped `.slb`) and on `+` or manual floppy-disk tap (which restarts the 4.5-min timer). Editing earlier slides overwrites in place per stroke without changing filename/timestamp. Trash saves `deleted_<timestamp>_<slideId>.slb` (included in period PDF export) without creating empty files.
 
 ## Build via GitHub Actions
 
-Push `SensesLiteBoard-v1.1/` contents to your GitHub repo's `main` branch and download **`SensesLiteBoard-Milestone1.1-APK`** (`SensesLiteBoard-v1.1.0-m1.1-signed.apk`) from the **Actions** tab.
+Push `SensesLiteBoard/` contents to `main` and download **`SensesLiteBoard-Milestone1.2-APK`** (`SensesLiteBoard-v1.2.0-m1.2-signed.apk`) from **Actions**.

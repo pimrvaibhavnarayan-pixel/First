@@ -9,13 +9,14 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Persistent SQLite log of generated PDFs and Google Drive upload state.
- * Tracks regular periods separately from JUNK_LOCAL_ONLY (after-3:10 PM other-teacher slides).
+ * Metadata-only SQLite queue for pending/uploaded PDFs + exported native .slb tracking.
+ * Never stores large PDF binary blobs in SQLite.
  */
 public final class ExportLogDb extends SQLiteOpenHelper {
     private static final String DB_NAME = "liteboard_exports.db";
-    private static final int DB_VERSION = 1;
+    private static final int DB_VERSION = 2;
     private static final String TABLE = "export_log";
+    private static final String TABLE_SLIDES = "exported_slides";
 
     public static final String STATUS_PENDING = "PENDING";
     public static final String STATUS_UPLOADED = "UPLOADED";
@@ -89,10 +90,60 @@ public final class ExportLogDb extends SQLiteOpenHelper {
         );
         db.execSQL("CREATE INDEX idx_export_sha ON " + TABLE + "(sha256);");
         db.execSQL("CREATE INDEX idx_export_status ON " + TABLE + "(upload_status);");
+        createSlidesTable(db);
     }
 
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+        if (oldVersion < 2) {
+            createSlidesTable(db);
+        }
+    }
+
+    private static void createSlidesTable(SQLiteDatabase db) {
+        db.execSQL(
+                "CREATE TABLE IF NOT EXISTS " + TABLE_SLIDES + " ("
+                        + "file_path TEXT PRIMARY KEY,"
+                        + "last_mod_ms INTEGER NOT NULL,"
+                        + "exported_at INTEGER NOT NULL"
+                        + ");"
+        );
+    }
+
+    public synchronized boolean isSlideFileAlreadyExported(String filePath, long lastModMs) {
+        if (filePath == null) return false;
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT last_mod_ms FROM " + TABLE_SLIDES + " WHERE file_path=? LIMIT 1",
+                new String[]{filePath})) {
+            if (c.moveToFirst()) {
+                return c.getLong(0) >= lastModMs;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    public synchronized void markSlideFilesExported(List<java.io.File> files) {
+        if (files == null || files.isEmpty()) return;
+        try {
+            SQLiteDatabase db = getWritableDatabase();
+            long now = System.currentTimeMillis();
+            db.beginTransaction();
+            try {
+                for (int i = 0; i < files.size(); i++) {
+                    java.io.File f = files.get(i);
+                    ContentValues cv = new ContentValues();
+                    cv.put("file_path", f.getAbsolutePath());
+                    cv.put("last_mod_ms", f.lastModified());
+                    cv.put("exported_at", now);
+                    db.insertWithOnConflict(TABLE_SLIDES, null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+                }
+                db.setTransactionSuccessful();
+            } finally {
+                db.endTransaction();
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     public synchronized boolean isDuplicateSha(String sha256) {
@@ -100,6 +151,17 @@ public final class ExportLogDb extends SQLiteOpenHelper {
         try (Cursor c = getReadableDatabase().rawQuery(
                 "SELECT 1 FROM " + TABLE + " WHERE sha256=? AND upload_status=? LIMIT 1",
                 new String[]{sha256, STATUS_UPLOADED})) {
+            return c.moveToFirst();
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
+    public synchronized boolean hasPendingOrUploadedSha(String sha256) {
+        if (sha256 == null || sha256.isEmpty()) return false;
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT 1 FROM " + TABLE + " WHERE sha256=? AND (upload_status=? OR upload_status=?) LIMIT 1",
+                new String[]{sha256, STATUS_UPLOADED, STATUS_PENDING})) {
             return c.moveToFirst();
         } catch (Throwable e) {
             return false;
@@ -133,20 +195,6 @@ public final class ExportLogDb extends SQLiteOpenHelper {
                         + "FROM " + TABLE
                         + " WHERE (upload_status=? OR upload_status=?) AND retry_count < ? ORDER BY created_at ASC",
                 new String[]{STATUS_PENDING, STATUS_FAILED, Integer.toString(maxRetries)})) {
-            while (c.moveToNext()) {
-                out.add(readCursor(c));
-            }
-        } catch (Throwable ignored) {
-        }
-        return out;
-    }
-
-    public synchronized List<LogEntry> getRecentLogs(int limit) {
-        List<LogEntry> out = new ArrayList<>();
-        try (Cursor c = getReadableDatabase().rawQuery(
-                "SELECT _id,filename,local_path,period_label,page_count,sha256,created_at,upload_status,retry_count,last_error,uploaded_at "
-                        + "FROM " + TABLE + " ORDER BY created_at DESC LIMIT ?",
-                new String[]{Integer.toString(limit)})) {
             while (c.moveToNext()) {
                 out.add(readCursor(c));
             }
@@ -192,7 +240,6 @@ public final class ExportLogDb extends SQLiteOpenHelper {
             ContentValues cv = new ContentValues();
             cv.put("upload_status", STATUS_PENDING);
             cv.put("retry_count", 0);
-            // Note: JUNK_LOCAL_ONLY entries are deliberately excluded so other teachers' junk never uploads
             getWritableDatabase().update(TABLE, cv, "upload_status=? OR upload_status=?",
                     new String[]{STATUS_FAILED, STATUS_LOCAL_ONLY});
         } catch (Throwable ignored) {

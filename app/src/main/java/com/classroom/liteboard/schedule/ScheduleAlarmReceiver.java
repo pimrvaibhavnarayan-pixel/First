@@ -7,10 +7,6 @@ import android.os.PowerManager;
 import com.classroom.liteboard.export.ExportCoordinator;
 import com.classroom.liteboard.upload.UploadConfig;
 
-/**
- * Fires silently at each Mon-Fri IST slot (10:35, 11:15, 13:00, 14:30, 15:10, and 16:45 junk sweep).
- * Uses goAsync() + short WakeLock on a worker thread so Android 8.0 never blocks it or lags writing.
- */
 public final class ScheduleAlarmReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(final Context context, Intent intent) {

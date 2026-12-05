@@ -62,14 +62,14 @@ jobs:
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)"
           "$APKSIGNER" verify --verbose --print-certs "$APK_PATH"
           mkdir -p dist
-          cp "$APK_PATH" dist/SensesLiteBoard-v1.1.0-m1.1-signed.apk
-          sha256sum dist/SensesLiteBoard-v1.1.0-m1.1-signed.apk > dist/SensesLiteBoard-v1.1.0-m1.1-signed.apk.sha256
+          cp "$APK_PATH" dist/SensesLiteBoard-v1.2.0-m1.2-signed.apk
+          sha256sum dist/SensesLiteBoard-v1.2.0-m1.2-signed.apk > dist/SensesLiteBoard-v1.2.0-m1.2-signed.apk.sha256
 
       - name: Upload signed APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SensesLiteBoard-Milestone1.1-APK
+          name: SensesLiteBoard-Milestone1.2-APK
           path: |
-            dist/SensesLiteBoard-v1.1.0-m1.1-signed.apk
-            dist/SensesLiteBoard-v1.1.0-m1.1-signed.apk.sha256
+            dist/SensesLiteBoard-v1.2.0-m1.2-signed.apk
+            dist/SensesLiteBoard-v1.2.0-m1.2-signed.apk.sha256
           retention-days: 30

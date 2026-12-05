@@ -4,7 +4,6 @@ import android.content.Context;
 
 /**
  * Stores optional user-configured Apps Script upload bridge settings in private prefs.
- * No credentials or passwords are ever hardcoded in the APK.
  */
 public final class UploadConfig {
     private static final String PREFS = "liteboard_upload_prefs";
@@ -25,8 +24,7 @@ public final class UploadConfig {
     }
 
     public static boolean isBridgeConfigured(Context ctx) {
-        String url = getWebhookUrl(ctx);
-        return url.startsWith("https://");
+        return getWebhookUrl(ctx).startsWith("https://");
     }
 
     public static void saveBridge(Context ctx, String url, String token) {

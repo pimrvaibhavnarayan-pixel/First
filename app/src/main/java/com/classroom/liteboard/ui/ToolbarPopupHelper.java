@@ -10,12 +10,16 @@ import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.PopupWindow;
-import android.widget.SeekBar;
 import android.widget.TextView;
 import com.classroom.liteboard.R;
+import com.classroom.liteboard.util.AppPrefs;
 
 /**
- * Programmatic S-write-style dark popups with lifecycle-safe display guards.
+ * Programmatic S-write-style dark popups for Milestone 1.2:
+ * - Background swatches + Grid toggle
+ * - Thin Pen (7 compact levels) & Thick Pen (4 compact levels) with 9-color palette
+ * - Eraser popup: Stroke vs. Area mode + 3 selectable Area-Eraser sizes (Small / Medium / Large)
+ * - Student-safe 3-line Menu: ONLY "Export settings" (PIN 1422) and "Quit safely"
  */
 public final class ToolbarPopupHelper {
     public static final int[] BG_COLORS = {
@@ -28,9 +32,6 @@ public final class ToolbarPopupHelper {
             0xFF00E626, 0xFF1E5BFF, 0xFFE028F0,
             0xFFF2E21C, 0xFFFF6A00, 0xFFF59AB8
     };
-
-    public static final float[] THIN_WIDTHS = {3.0f, 5.5f, 8.5f, 12.5f, 17.0f};
-    public static final float[] THICK_WIDTHS = {14.0f, 22.0f, 32.0f, 44.0f, 58.0f};
 
     public interface OnBackgroundSelected {
         void onSelected(int color, boolean gridEnabled);
@@ -45,10 +46,7 @@ public final class ToolbarPopupHelper {
     }
 
     public interface OnMenuAction {
-        void onExportNow();
-        void onShowSchedule();
-        void onShowLog();
-        void onConfigureUpload();
+        void onExportSettings();
         void onQuit();
     }
 
@@ -137,38 +135,78 @@ public final class ToolbarPopupHelper {
         final LinearLayout swatchesWrap = new LinearLayout(act);
         swatchesWrap.setOrientation(LinearLayout.VERTICAL);
 
-        final LinearLayout sliderWrap = new LinearLayout(act);
-        sliderWrap.setOrientation(LinearLayout.VERTICAL);
-        sliderWrap.setPadding(16 * dp, 0, 4 * dp, 0);
+        final LinearLayout sizeWrap = new LinearLayout(act);
+        sizeWrap.setOrientation(LinearLayout.VERTICAL);
+        sizeWrap.setPadding(16 * dp, 0, 4 * dp, 0);
 
         final TextView sizeLabel = new TextView(act);
         sizeLabel.setTextColor(0xFFD0D8DC);
         sizeLabel.setTextSize(12f);
-        sizeLabel.setText(startThick ? "Thick pen size" : "Thin pen size");
-        sliderWrap.addView(sizeLabel);
+        sizeWrap.addView(sizeLabel);
 
-        final SeekBar seekBar = new SeekBar(act);
-        seekBar.setMax(4);
-        seekBar.setProgress(nearestIndex(startThick ? THICK_WIDTHS : THIN_WIDTHS,
-                startThick ? selThickWidth[0] : selThinWidth[0]));
-        LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(160 * dp, ViewGroup.LayoutParams.WRAP_CONTENT);
-        sbLp.topMargin = 8 * dp;
-        sliderWrap.addView(seekBar, sbLp);
+        final LinearLayout dotsRow = new LinearLayout(act);
+        dotsRow.setOrientation(LinearLayout.HORIZONTAL);
+        dotsRow.setGravity(Gravity.CENTER_VERTICAL);
+        dotsRow.setPadding(0, 10 * dp, 0, 8 * dp);
+        sizeWrap.addView(dotsRow);
 
-        LinearLayout ends = new LinearLayout(act);
-        ends.setOrientation(LinearLayout.HORIZONTAL);
-        TextView tThin = new TextView(act);
-        tThin.setText("Thin");
-        tThin.setTextColor(0xFFB0BEC5);
-        tThin.setTextSize(11f);
-        TextView tThick = new TextView(act);
-        tThick.setText("Thick");
-        tThick.setTextColor(0xFFB0BEC5);
-        tThick.setTextSize(11f);
-        tThick.setGravity(Gravity.END);
-        ends.addView(tThin, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        ends.addView(tThick, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        sliderWrap.addView(ends);
+        final Runnable rebuildSizeDots = new Runnable() {
+            @Override
+            public void run() {
+                dotsRow.removeAllViews();
+                final float[] widths = isThick[0] ? AppPrefs.THICK_WIDTHS : AppPrefs.THIN_WIDTHS;
+                float curW = isThick[0] ? selThickWidth[0] : selThinWidth[0];
+                int curIdx = nearestIndex(widths, curW);
+                sizeLabel.setText((isThick[0] ? "Thick size (" : "Thin size (") + (curIdx + 1) + "/" + widths.length + ")");
+
+                for (int i = 0; i < widths.length; i++) {
+                    final int idx = i;
+                    final float wVal = widths[i];
+                    boolean selected = (i == curIdx);
+
+                    LinearLayout cell = new LinearLayout(act);
+                    cell.setGravity(Gravity.CENTER);
+                    int cellSz = 32 * dp;
+                    LinearLayout.LayoutParams cellLp = new LinearLayout.LayoutParams(cellSz, cellSz);
+                    cellLp.setMargins(2 * dp, 0, 2 * dp, 0);
+
+                    if (selected) {
+                        GradientDrawable ring = new GradientDrawable();
+                        ring.setShape(GradientDrawable.OVAL);
+                        ring.setColor(0x333B8AF7);
+                        ring.setStroke(2 * dp, 0xFF3B8AF7);
+                        cell.setBackground(ring);
+                    }
+
+                    // Visual dot proportional to level index (6dp .. 22dp)
+                    int dotDp = isThick[0]
+                            ? (12 + i * 4)
+                            : (5 + i * 2 + (i >= 4 ? 2 : 0));
+                    View dot = new View(act);
+                    GradientDrawable gd = new GradientDrawable();
+                    gd.setShape(GradientDrawable.OVAL);
+                    gd.setColor(Color.WHITE);
+                    dot.setBackground(gd);
+                    cell.addView(dot, new LinearLayout.LayoutParams(dotDp * dp, dotDp * dp));
+
+                    final Runnable self = this;
+                    cell.setOnClickListener(new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            if (isThick[0]) {
+                                selThickWidth[0] = wVal;
+                                listener.onPenChanged(true, selThickColor[0], selThickWidth[0]);
+                            } else {
+                                selThinWidth[0] = wVal;
+                                listener.onPenChanged(false, selThinColor[0], selThinWidth[0]);
+                            }
+                            self.run();
+                        }
+                    });
+                    dotsRow.addView(cell, cellLp);
+                }
+            }
+        };
 
         final Runnable rebuildSwatches = new Runnable() {
             @Override
@@ -201,24 +239,9 @@ public final class ToolbarPopupHelper {
                 }
             }
         };
-        rebuildSwatches.run();
 
-        seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
-                if (!fromUser) return;
-                int idx = Math.max(0, Math.min(4, progress));
-                if (isThick[0]) {
-                    selThickWidth[0] = THICK_WIDTHS[idx];
-                    listener.onPenChanged(true, selThickColor[0], selThickWidth[0]);
-                } else {
-                    selThinWidth[0] = THIN_WIDTHS[idx];
-                    listener.onPenChanged(false, selThinColor[0], selThinWidth[0]);
-                }
-            }
-            @Override public void onStartTrackingTouch(SeekBar sb) {}
-            @Override public void onStopTrackingTouch(SeekBar sb) {}
-        });
+        rebuildSwatches.run();
+        rebuildSizeDots.run();
 
         thinTab.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -227,9 +250,8 @@ public final class ToolbarPopupHelper {
                 styleTabButton(thinTab, true);
                 styleTabButton(thickTab, false);
                 titleView.setText("Thin pen setting");
-                sizeLabel.setText("Thin pen size");
-                seekBar.setProgress(nearestIndex(THIN_WIDTHS, selThinWidth[0]));
                 rebuildSwatches.run();
+                rebuildSizeDots.run();
                 listener.onPenChanged(false, selThinColor[0], selThinWidth[0]);
             }
         });
@@ -241,15 +263,14 @@ public final class ToolbarPopupHelper {
                 styleTabButton(thinTab, false);
                 styleTabButton(thickTab, true);
                 titleView.setText("Thick pen setting");
-                sizeLabel.setText("Thick pen size");
-                seekBar.setProgress(nearestIndex(THICK_WIDTHS, selThickWidth[0]));
                 rebuildSwatches.run();
+                rebuildSizeDots.run();
                 listener.onPenChanged(true, selThickColor[0], selThickWidth[0]);
             }
         });
 
         body.addView(swatchesWrap);
-        body.addView(sliderWrap);
+        body.addView(sizeWrap);
         root.addView(body);
 
         return showAbove(act, root, anchor, dp);
@@ -267,10 +288,51 @@ public final class ToolbarPopupHelper {
         LinearLayout tabs = new LinearLayout(act);
         tabs.setOrientation(LinearLayout.HORIZONTAL);
         final Button bStroke = makeTabButton(act, dp, "Stroke", isStrokeEraser);
-        final Button bArea = makeTabButton(act, dp, "Area", !isStrokeEraser);
-        tabs.addView(bStroke, new LinearLayout.LayoutParams(120 * dp, 40 * dp));
-        tabs.addView(bArea, new LinearLayout.LayoutParams(120 * dp, 40 * dp));
+        final Button bArea = makeTabButton(act, dp, "Area (Square)", !isStrokeEraser);
+        tabs.addView(bStroke, new LinearLayout.LayoutParams(125 * dp, 40 * dp));
+        tabs.addView(bArea, new LinearLayout.LayoutParams(125 * dp, 40 * dp));
         root.addView(tabs);
+
+        // 3 selectable Area-Eraser sizes: Small, Medium (Default), Large
+        final LinearLayout sizesRow = new LinearLayout(act);
+        sizesRow.setOrientation(LinearLayout.HORIZONTAL);
+        sizesRow.setGravity(Gravity.CENTER);
+        sizesRow.setPadding(10 * dp, 12 * dp, 10 * dp, 12 * dp);
+
+        final String[] sizeLabels = {"Small", "Medium", "Large"};
+        final Button[] sizeBtns = new Button[3];
+        final Runnable refreshSizeButtons = new Runnable() {
+            @Override
+            public void run() {
+                int activeIdx = nearestIndex(AppPrefs.AREA_ERASER_SIZES, size[0]);
+                for (int i = 0; i < 3; i++) {
+                    styleTabButton(sizeBtns[i], i == activeIdx);
+                }
+            }
+        };
+
+        for (int i = 0; i < 3; i++) {
+            final int idx = i;
+            Button sb = makeTabButton(act, dp, sizeLabels[i], false);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, 38 * dp, 1f);
+            lp.setMargins(4 * dp, 0, 4 * dp, 0);
+            sb.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    size[0] = AppPrefs.AREA_ERASER_SIZES[idx];
+                    // Selecting an area size switches smoothly to Area mode if desired
+                    strokeMode[0] = false;
+                    styleTabButton(bStroke, false);
+                    styleTabButton(bArea, true);
+                    refreshSizeButtons.run();
+                    listener.onEraserChanged(false, size[0]);
+                }
+            });
+            sizeBtns[i] = sb;
+            sizesRow.addView(sb, lp);
+        }
+        refreshSizeButtons.run();
+        root.addView(sizesRow);
 
         bStroke.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -291,28 +353,12 @@ public final class ToolbarPopupHelper {
             }
         });
 
-        LinearLayout sbBox = new LinearLayout(act);
-        sbBox.setOrientation(LinearLayout.VERTICAL);
-        sbBox.setPadding(14 * dp, 10 * dp, 14 * dp, 12 * dp);
-        SeekBar sb = new SeekBar(act);
-        sb.setMax(80);
-        sb.setProgress(Math.max(10, Math.min(80, (int) currentSize - 20)));
-        sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                if (!fromUser) return;
-                size[0] = 20f + progress;
-                listener.onEraserChanged(strokeMode[0], size[0]);
-            }
-            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
-            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
-        });
-        sbBox.addView(sb);
-        root.addView(sbBox);
-
         return showAbove(act, root, anchor, dp);
     }
 
+    /**
+     * Student-safe 3-line menu: only "Export settings" (PIN 1422 protected) and "Quit safely".
+     */
     public static PopupWindow showMenuPopup(final Activity act, View anchor, final OnMenuAction actions) {
         if (act.isFinishing() || act.isDestroyed()) return null;
         final int dp = Math.max(1, (int) act.getResources().getDisplayMetrics().density);
@@ -322,17 +368,8 @@ public final class ToolbarPopupHelper {
         root.setPadding(6 * dp, 8 * dp, 6 * dp, 8 * dp);
 
         final PopupWindow[] ref = new PopupWindow[1];
-        addMenuItem(act, root, dp, "Export PDF now", new Runnable() {
-            @Override public void run() { safeDismiss(ref[0]); actions.onExportNow(); }
-        });
-        addMenuItem(act, root, dp, "Mon-Fri IST schedule", new Runnable() {
-            @Override public void run() { safeDismiss(ref[0]); actions.onShowSchedule(); }
-        });
-        addMenuItem(act, root, dp, "Export & upload log", new Runnable() {
-            @Override public void run() { safeDismiss(ref[0]); actions.onShowLog(); }
-        });
-        addMenuItem(act, root, dp, "Google Drive bridge setup", new Runnable() {
-            @Override public void run() { safeDismiss(ref[0]); actions.onConfigureUpload(); }
+        addMenuItem(act, root, dp, "Export settings", new Runnable() {
+            @Override public void run() { safeDismiss(ref[0]); actions.onExportSettings(); }
         });
         addMenuItem(act, root, dp, "Quit safely", new Runnable() {
             @Override public void run() { safeDismiss(ref[0]); actions.onQuit(); }

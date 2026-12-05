@@ -5,6 +5,7 @@ import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
 import android.util.Base64;
 import com.classroom.liteboard.storage.ExportLogDb;
+import com.classroom.liteboard.util.DailyFileLogger;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -14,21 +15,28 @@ import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Offline-aware, OOM-guarded background uploader.
- * - Regular period PDFs stay in /sdcard/SensesNotes/Outbox/ and auto-upload if a bridge is set.
- * - otherTeacherJunk PDFs are marked JUNK_LOCAL_ONLY and never uploaded to students' Drive.
+ * Android 8.0+ compatible, offline-aware background uploader with exponential backoff.
+ * - Uploads ONLY generated PDFs (never native .slb files).
+ * - Uses existing Google Apps Script HTTPS POST bridge.
+ * - Writes concise operational outcomes to DailyFileLogger (.txt in protected File Manager path).
  */
 public final class UploadQueueManager {
-    private static final int MAX_RETRIES = 8;
-    private static final long MAX_UPLOAD_BYTES = 12L * 1024L * 1024L; // 12 MB RAM guard
+    private static final int MAX_RETRIES = 10;
+    private static final long MAX_UPLOAD_BYTES = 12L * 1024L * 1024L;
+    private static final long[] BACKOFF_SECONDS = {30L, 60L, 120L, 240L, 480L, 600L};
+
     private static final AtomicBoolean RUNNING = new AtomicBoolean(false);
-    private static final ExecutorService UPLOAD_EXEC = Executors.newSingleThreadExecutor(new ThreadFactory() {
+    private static volatile ScheduledFuture<?> pendingBackoffTask;
+
+    private static final ScheduledExecutorService UPLOAD_EXEC = Executors.newSingleThreadScheduledExecutor(new ThreadFactory() {
         @Override
         public Thread newThread(Runnable r) {
             Thread t = new Thread(r, "LiteBoard-Upload");
@@ -56,6 +64,7 @@ public final class UploadQueueManager {
         if (!isOnline(appCtx)) return;
         if (!RUNNING.compareAndSet(false, true)) return;
 
+        cancelScheduledBackoff();
         try {
             UPLOAD_EXEC.execute(new Runnable() {
                 @Override
@@ -73,7 +82,7 @@ public final class UploadQueueManager {
         }
     }
 
-    public static void processPendingBlocking(Context appCtx) {
+    public static void processPendingBlocking(final Context appCtx) {
         if (!UploadConfig.isBridgeConfigured(appCtx) || !isOnline(appCtx)) {
             return;
         }
@@ -82,22 +91,28 @@ public final class UploadQueueManager {
         ExportLogDb db = ExportLogDb.getInstance(appCtx);
         List<ExportLogDb.LogEntry> pending = db.getPendingUploads(MAX_RETRIES);
 
+        int highestFailureRetry = -1;
+
         for (int i = 0; i < pending.size(); i++) {
             if (!isOnline(appCtx)) {
+                DailyFileLogger.logAsync(appCtx, "Queue", "-", "DEFERRED", "NetworkDisconnected");
                 break;
             }
             ExportLogDb.LogEntry item = pending.get(i);
             File file = new File(item.localPath);
             if (!file.exists()) {
                 db.markFailed(item.id, MAX_RETRIES, "Local PDF missing");
+                DailyFileLogger.logAsync(appCtx, item.periodLabel, item.filename, "UPLOAD_FAILED", "MissingFile");
                 continue;
             }
             if (file.length() > MAX_UPLOAD_BYTES) {
-                db.markFailed(item.id, MAX_RETRIES, "File exceeds 12 MB RAM upload guard");
+                db.markFailed(item.id, MAX_RETRIES, "Exceeds 12 MB RAM guard");
+                DailyFileLogger.logAsync(appCtx, item.periodLabel, item.filename, "UPLOAD_FAILED", "FileTooLarge");
                 continue;
             }
             if (db.isDuplicateSha(item.sha256)) {
                 db.markUploaded(item.id);
+                DailyFileLogger.logAsync(appCtx, item.periodLabel, item.filename, "DEDUP_SKIPPED", "");
                 continue;
             }
 
@@ -128,16 +143,52 @@ public final class UploadQueueManager {
                 int code = conn.getResponseCode();
                 if (code >= 200 && code < 400) {
                     db.markUploaded(item.id);
+                    DailyFileLogger.logAsync(appCtx, item.periodLabel, item.filename, "UPLOAD_OK", "");
                 } else {
-                    db.markFailed(item.id, item.retryCount + 1, "HTTP " + code);
+                    int nextRetry = item.retryCount + 1;
+                    db.markFailed(item.id, nextRetry, "HTTP " + code);
+                    DailyFileLogger.logAsync(appCtx, item.periodLabel, item.filename, "UPLOAD_FAIL", "HTTP_" + code);
+                    highestFailureRetry = Math.max(highestFailureRetry, nextRetry);
                 }
             } catch (Throwable e) {
-                db.markFailed(item.id, item.retryCount + 1, e.getClass().getSimpleName() + ": " + e.getMessage());
+                int nextRetry = item.retryCount + 1;
+                String errType = e.getClass().getSimpleName();
+                db.markFailed(item.id, nextRetry, errType + ": " + e.getMessage());
+                DailyFileLogger.logAsync(appCtx, item.periodLabel, item.filename, "UPLOAD_FAIL", errType);
+                highestFailureRetry = Math.max(highestFailureRetry, nextRetry);
             } finally {
                 if (conn != null) {
                     conn.disconnect();
                 }
             }
+        }
+
+        // Schedule exponential backoff retry while app process is alive if any upload failed while online
+        if (highestFailureRetry > 0 && highestFailureRetry < MAX_RETRIES && isOnline(appCtx)) {
+            int idx = Math.min(BACKOFF_SECONDS.length - 1, highestFailureRetry - 1);
+            long delaySec = BACKOFF_SECONDS[idx];
+            scheduleBackoffRetry(appCtx, delaySec);
+        }
+    }
+
+    private static void scheduleBackoffRetry(final Context appCtx, long delaySec) {
+        cancelScheduledBackoff();
+        try {
+            pendingBackoffTask = UPLOAD_EXEC.schedule(new Runnable() {
+                @Override
+                public void run() {
+                    tryUploadPendingAsync(appCtx);
+                }
+            }, delaySec, TimeUnit.SECONDS);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void cancelScheduledBackoff() {
+        ScheduledFuture<?> f = pendingBackoffTask;
+        if (f != null) {
+            f.cancel(false);
+            pendingBackoffTask = null;
         }
     }
 

@@ -1,4 +1,3 @@
-# Keep BroadcastReceivers, Activities, and Custom Views
 -keep public class * extends android.app.Activity
 -keep public class * extends android.content.BroadcastReceiver
 -keep public class * extends android.view.View {

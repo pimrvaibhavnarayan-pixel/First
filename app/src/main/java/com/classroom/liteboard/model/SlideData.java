@@ -5,6 +5,8 @@ import java.util.List;
 
 /**
  * Lightweight vector representation of a single whiteboard slide.
+ * Tracks period folder ownership, native timestamped filename, and whether this slide
+ * is finalized (so editing an earlier slide overwrites its original filename in-place).
  */
 public final class SlideData {
     public static final int DEFAULT_BG_COLOR = 0xFF333E3E;
@@ -17,23 +19,38 @@ public final class SlideData {
     public long createdAtMs;
     public long updatedAtMs;
     public long exportedAtMs;
+
+    // Period folder name (e.g., "Period1".."Period5", "OtherTeacherJunk")
+    public String periodFolder;
+    // Current saved filename in periodFolder (e.g., "20261206_101522_123_s_0001.slb")
+    public String savedFileName;
+    // Once finalized (via '+', manual save, or loaded from disk), edits keep savedFileName unchanged
+    public boolean isFinalized;
+    // Count of user strokes added on this slide (used for >15 stroke periodic-save trigger)
+    public int userStrokeCounter;
+
     public final List<Stroke> strokes;
 
-    public SlideData(String slideId, int pageNumber, int backgroundColor, boolean gridEnabled, long nowMs) {
+    public SlideData(String slideId, int pageNumber, int backgroundColor, boolean gridEnabled,
+                     String periodFolder, long nowMs) {
         this.slideId = slideId;
         this.pageNumber = pageNumber;
         this.backgroundColor = backgroundColor;
         this.gridEnabled = gridEnabled;
+        this.periodFolder = periodFolder != null ? periodFolder : "OtherTeacherJunk";
         this.createdAtMs = nowMs;
         this.updatedAtMs = nowMs;
         this.exportedAtMs = 0L;
+        this.savedFileName = "";
+        this.isFinalized = false;
+        this.userStrokeCounter = 0;
         this.strokes = new ArrayList<>();
     }
 
     public boolean hasVisibleInk() {
         for (int i = 0; i < strokes.size(); i++) {
             Stroke s = strokes.get(i);
-            if (s != null && s.type != Stroke.TYPE_AREA_ERASER && s.count > 0) {
+            if (s != null && s.count > 0) {
                 return true;
             }
         }
@@ -41,9 +58,12 @@ public final class SlideData {
     }
 
     public SlideData snapshotForIo() {
-        SlideData copy = new SlideData(slideId, pageNumber, backgroundColor, gridEnabled, createdAtMs);
+        SlideData copy = new SlideData(slideId, pageNumber, backgroundColor, gridEnabled, periodFolder, createdAtMs);
         copy.updatedAtMs = updatedAtMs;
         copy.exportedAtMs = exportedAtMs;
+        copy.savedFileName = savedFileName;
+        copy.isFinalized = isFinalized;
+        copy.userStrokeCounter = userStrokeCounter;
         for (int i = 0; i < strokes.size(); i++) {
             Stroke st = strokes.get(i);
             if (st != null && st.count > 0) {
