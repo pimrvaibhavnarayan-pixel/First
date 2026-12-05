@@ -114,8 +114,7 @@ public final class DailyFileLogger {
 
     private static String sanitize(String s) {
         if (s == null) return "";
-        return s.replace('
-', ' ').replace('', ' ').replace('|', '/').trim();
+        return s.replace('\n', ' ').replace('\r', ' ').replace('|', '/').trim();
     }
 
     private static boolean canWriteDir(File dir) {

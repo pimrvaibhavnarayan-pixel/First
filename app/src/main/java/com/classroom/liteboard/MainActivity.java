@@ -806,34 +806,17 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
     private void showStorageInfoDialog() {
         int[] pMins = AppPrefs.getPeriodMinutes(this);
         PeriodSchedule.NextSlot next = PeriodSchedule.computeNextSlot(this, System.currentTimeMillis());
-        String msg = "Mon–Fri IST Slots:
-"
-                + "  • Period 1: " + PeriodSchedule.formatMinutes12h(pMins[0]) + "
-"
-                + "  • Period 2: " + PeriodSchedule.formatMinutes12h(pMins[1]) + "
-"
-                + "  • Period 3: " + PeriodSchedule.formatMinutes12h(pMins[2]) + "
-"
-                + "  • Period 4: " + PeriodSchedule.formatMinutes12h(pMins[3]) + "
-"
-                + "  • Period 5: " + PeriodSchedule.formatMinutes12h(pMins[4]) + "
-"
-                + "  • After P5 / Sat-Sun: otherTeacherJunk (local only)
-
-"
-                + "Next Trigger: " + next.label + " (" + PeriodSchedule.formatIst(next.triggerAtMs) + ")
-
-"
-                + "Period Native Folders:
-  " + slideRepo.resolvePeriodsRootDir().getAbsolutePath() + "
-
-"
-                + "PDF Outbox:
-  " + PdfExporter.resolveOutboxDir(this).getAbsolutePath() + "
-
-"
-                + "Daily .txt Logs (open in password-locked File Manager):
-  "
+        String msg = "Mon–Fri IST Slots:\n"
+                + "  • Period 1: " + PeriodSchedule.formatMinutes12h(pMins[0]) + "\n"
+                + "  • Period 2: " + PeriodSchedule.formatMinutes12h(pMins[1]) + "\n"
+                + "  • Period 3: " + PeriodSchedule.formatMinutes12h(pMins[2]) + "\n"
+                + "  • Period 4: " + PeriodSchedule.formatMinutes12h(pMins[3]) + "\n"
+                + "  • Period 5: " + PeriodSchedule.formatMinutes12h(pMins[4]) + "\n"
+                + "  • After P5 / Sat-Sun: otherTeacherJunk (local only)\n\n"
+                + "Next Trigger: " + next.label + " (" + PeriodSchedule.formatIst(next.triggerAtMs) + ")\n\n"
+                + "Period Native Folders:\n  " + slideRepo.resolvePeriodsRootDir().getAbsolutePath() + "\n\n"
+                + "PDF Outbox:\n  " + PdfExporter.resolveOutboxDir(this).getAbsolutePath() + "\n\n"
+                + "Daily .txt Logs (open in password-locked File Manager):\n  "
                 + DailyFileLogger.getTodayLogFile(this).getAbsolutePath();
 
         showSafeDialog(new AlertDialog.Builder(this)
