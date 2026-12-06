@@ -24,7 +24,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.TreeMap;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -32,21 +32,24 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Period-folder native slide persistence (.slb) with atomic writes (.tmp -> rename).
+ * Subject-folder native slide persistence (.slb) with atomic writes (.tmp -> rename).
  *
  * Key rules implemented:
- * - Fixed period folders under /sdcard/SensesNotes/Periods/:
- *     Period1/, Period2/, Period3/, Period4/, Period5/, OtherTeacherJunk/
- *   (no new folder created each day; every day's notes for a period live in that period folder).
- * - New slide periodic/final save: writes a new timestamped .slb filename and replaces the
- *   previous timestamped .slb file for that same slide.
- * - Editing an earlier (finalized) slide: overwrites the exact same filename and retains the
- *   original timestamp without renaming.
- * - Trash / Clear protection: saveDeletedSnapshot() saves the non-empty slide as
- *   deleted_<timestamp>_<slideId>.slb without creating empty files, and PDF export includes it.
+ * - Fixed Subject folders under /sdcard/SensesNotes/Subjects/:
+ *     Subject 1/, Subject 2/, ..., Subject 7/, custom subject folders, and OtherTeacherJunk/
+ *   (no new folder created each day; every day's notes for a subject live in its folder).
+ * - Live active-slot routing: for non-finalized slides, ALWAYS checks the current IST clock
+ *   at save time and saves into the CURRENTLY RUNNING period's subject folder — never back into
+ *   a period that already ended during its 15-minute export cool-down.
+ * - Frozen completed period files: if a previous period already ended while the teacher kept
+ *   writing on the same slide, the old .slb inside the finished period stays frozen and untouched;
+ *   new strokes save into a new timestamped .slb inside the currently active period's folder.
+ * - NO SAVES break window: skips writing new slides to disk during NO SAVES slots.
+ * - Editing an earlier (finalized) slide: per-stroke atomic overwrite keeping original filename/timestamp.
+ * - Trash protection: saves deleted_<timestamp>_<slideId>.slb (never empty files), included in PDF & Drive upload.
  */
 public final class SlideRepository {
-    private static final int MAGIC = 0x534C4232; // "SLB2" (also reads legacy SLB1)
+    private static final int MAGIC = 0x534C4232;
     private static final int MAGIC_V1 = 0x534C4231;
     private static final int FORMAT_VERSION = 2;
 
@@ -83,7 +86,8 @@ public final class SlideRepository {
             this.updatedAtMs = updatedAtMs;
             this.exportedAtMs = exportedAtMs;
             this.hasInk = hasInk;
-            this.periodFolder = periodFolder != null && !periodFolder.isEmpty() ? periodFolder : PeriodSchedule.FOLDER_JUNK;
+            this.periodFolder = (periodFolder != null && !periodFolder.isEmpty())
+                    ? periodFolder : PeriodSchedule.FOLDER_JUNK;
             this.savedFileName = savedFileName != null ? savedFileName : "";
             this.isFinalized = isFinalized;
         }
@@ -102,7 +106,7 @@ public final class SlideRepository {
 
     private SlideRepository(Context appContext) {
         this.appContext = appContext;
-        this.internalMetaDir = new File(appContext.getFilesDir(), "slides_v2");
+        this.internalMetaDir = new File(appContext.getFilesDir(), "slides_v3");
         if (!internalMetaDir.exists()) {
             internalMetaDir.mkdirs();
         }
@@ -111,51 +115,50 @@ public final class SlideRepository {
             @Override
             public Thread newThread(Runnable r) {
                 Thread t = new Thread(r, "LiteBoard-SlideIO");
+                t.setDaemon(true);
                 t.setPriority(Thread.MIN_PRIORITY + 1);
                 return t;
             }
         });
-        ensurePeriodFoldersExist();
+        ensureSubjectFoldersExist();
         loadIndex();
     }
 
-    public File resolvePeriodsRootDir() {
-        File pub = new File(Environment.getExternalStorageDirectory(), "SensesNotes/Periods");
+    public File resolveSubjectsRootDir() {
+        File pub = new File(Environment.getExternalStorageDirectory(), "SensesNotes/Subjects");
         if (canWriteDir(pub)) {
             return pub;
         }
-        File appDir = new File(appContext.getExternalFilesDir(null), "SensesNotes/Periods");
+        File appDir = new File(appContext.getExternalFilesDir(null), "SensesNotes/Subjects");
         if (!appDir.exists()) appDir.mkdirs();
         return appDir;
     }
 
-    public File getPeriodDir(String periodFolder) {
-        String safe = (periodFolder == null || periodFolder.isEmpty())
-                ? PeriodSchedule.FOLDER_JUNK
-                : periodFolder.replaceAll("[^A-Za-z0-9_-]", "");
-        File dir = new File(resolvePeriodsRootDir(), safe);
+    public File getSubjectDir(String subjectFolder) {
+        String safe = PeriodSchedule.sanitizeFolderName(subjectFolder);
+        File dir = new File(resolveSubjectsRootDir(), safe);
         if (!dir.exists()) {
             dir.mkdirs();
         }
         return dir;
     }
 
-    private void ensurePeriodFoldersExist() {
+    public void ensureSubjectFoldersExist() {
         try {
-            for (int i = 0; i < PeriodSchedule.PERIOD_LABELS.length; i++) {
-                getPeriodDir(PeriodSchedule.PERIOD_LABELS[i]);
+            Set<String> folders = PeriodSchedule.getAllKnownSubjectFolders(appContext);
+            for (String f : folders) {
+                getSubjectDir(f);
             }
-            getPeriodDir(PeriodSchedule.FOLDER_JUNK);
         } catch (Throwable ignored) {
         }
     }
 
-    public void flushPendingIoBlocking() {
+    public void flushPendingIoBlocking(long timeoutMs) {
         try {
             Future<?> f = ioExecutor.submit(new Runnable() {
                 @Override public void run() { /* barrier */ }
             });
-            f.get(4, TimeUnit.SECONDS);
+            f.get(timeoutMs, TimeUnit.MILLISECONDS);
         } catch (Throwable ignored) {
         }
     }
@@ -165,7 +168,8 @@ public final class SlideRepository {
             long now = System.currentTimeMillis();
             int nextPage = metaMap.size() + 1;
             String id = String.format(Locale.US, "s_%04d_%d", nextPage, now);
-            String folder = PeriodSchedule.resolvePeriodFolder(appContext, now);
+            PeriodSchedule.ResolvedSlot active = PeriodSchedule.resolveActiveSlot(appContext, now);
+            String folder = active.isNoSave ? PeriodSchedule.FOLDER_JUNK : active.folderName;
             SlideData slide = new SlideData(id, nextPage, backgroundColor, gridEnabled, folder, now);
             SlideMeta meta = new SlideMeta(id, nextPage, backgroundColor, gridEnabled,
                     now, now, 0L, false, folder, "", false);
@@ -183,13 +187,6 @@ public final class SlideRepository {
         }
     }
 
-    /**
-     * Saves a slide asynchronously.
-     * @param replaceTimestampForNewSlide If true and slide is not yet finalized, generates a fresh
-     *        timestamped filename and deletes the previous periodic timestamped file for this slide.
-     *        If the slide is already finalized (editing an earlier slide), ALWAYS overwrites the
-     *        exact same filename and retains its original timestamp.
-     */
     public void saveSlideAsync(final SlideData snapshot, final boolean replaceTimestampForNewSlide) {
         if (snapshot == null) return;
         try {
@@ -205,52 +202,85 @@ public final class SlideRepository {
 
     public String saveSlideBlocking(SlideData snapshot, boolean replaceTimestampForNewSlide) {
         if (snapshot == null || !snapshot.hasVisibleInk()) {
-            // Never create empty .slb files on disk
             return "";
         }
         synchronized (lock) {
             SlideMeta existing = metaMap.get(snapshot.slideId);
-            String folder = (existing != null && existing.periodFolder != null && !existing.periodFolder.isEmpty())
-                    ? existing.periodFolder
-                    : snapshot.periodFolder;
-            if (folder == null || folder.isEmpty()) {
-                folder = PeriodSchedule.resolvePeriodFolder(appContext, snapshot.updatedAtMs);
-            }
-
-            File dir = getPeriodDir(folder);
+            String oldFolder = existing != null ? existing.periodFolder : snapshot.periodFolder;
             String oldFileName = existing != null ? existing.savedFileName : snapshot.savedFileName;
             boolean alreadyFinalized = (existing != null && existing.isFinalized) || snapshot.isFinalized;
 
+            String targetFolder;
             String targetFileName;
             boolean shouldDeleteOld = false;
+
             if (alreadyFinalized && oldFileName != null && !oldFileName.isEmpty()) {
-                // Rule 8.3: Editing an earlier slide overwrites the exact same filename & original timestamp
-                targetFileName = oldFileName;
-            } else if (!replaceTimestampForNewSlide && oldFileName != null && !oldFileName.isEmpty()) {
+                // Rule 4 / 8.3: Editing an earlier finalized slide keeps original folder, filename & timestamp
+                targetFolder = (oldFolder != null && !oldFolder.isEmpty()) ? oldFolder : PeriodSchedule.FOLDER_JUNK;
                 targetFileName = oldFileName;
             } else {
-                // Rule 8.2: Periodic save (4.5 min) or final '+' / manual save uses new timestamp & replaces old
-                long ts = System.currentTimeMillis();
-                targetFileName = PeriodSchedule.formatFileTimestamp(ts) + "_" + snapshot.slideId + ".slb";
-                if (oldFileName != null && !oldFileName.isEmpty() && !oldFileName.equals(targetFileName)) {
-                    shouldDeleteOld = true;
+                // Rule 5: Check CURRENT clock time against schedule -> route ONLY to currently running period!
+                long nowMs = System.currentTimeMillis();
+                PeriodSchedule.ResolvedSlot active = PeriodSchedule.resolveActiveSlot(appContext, nowMs);
+                if (active.isNoSave) {
+                    // During NO SAVES break window, do NOT save new strokes into any subject folder
+                    return oldFileName != null ? oldFileName : "";
+                }
+                targetFolder = active.folderName;
+
+                // Check if oldFileName belonged to a PREVIOUS completed period (now frozen!)
+                boolean oldBelongsToFrozenPastPeriod = false;
+                if (oldFileName != null && !oldFileName.isEmpty()) {
+                    if (!targetFolder.equals(oldFolder)) {
+                        oldBelongsToFrozenPastPeriod = true;
+                    } else if (active.slot != null) {
+                        long oldTs = parseTimestampFromFilename(oldFileName, 0L);
+                        // Compute active slot start on today's IST calendar
+                        java.util.Calendar cal = java.util.Calendar.getInstance(PeriodSchedule.IST);
+                        cal.setTimeInMillis(nowMs);
+                        cal.set(java.util.Calendar.HOUR_OF_DAY, 0);
+                        cal.set(java.util.Calendar.MINUTE, 0);
+                        cal.set(java.util.Calendar.SECOND, 0);
+                        cal.set(java.util.Calendar.MILLISECOND, 0);
+                        long slotStartMs = cal.getTimeInMillis() + active.slot.startMin * 60_000L;
+                        if (oldTs > 0L && oldTs < slotStartMs) {
+                            oldBelongsToFrozenPastPeriod = true;
+                        }
+                    }
+                }
+
+                if (oldBelongsToFrozenPastPeriod) {
+                    // Leave the completed period's .slb frozen and untouched; write a fresh file for the new period
+                    targetFileName = PeriodSchedule.formatFileTimestamp(nowMs) + "_" + snapshot.slideId + ".slb";
+                    shouldDeleteOld = false;
+                } else if (!replaceTimestampForNewSlide && oldFileName != null && !oldFileName.isEmpty()) {
+                    targetFileName = oldFileName;
+                } else {
+                    targetFileName = PeriodSchedule.formatFileTimestamp(nowMs) + "_" + snapshot.slideId + ".slb";
+                    if (oldFileName != null && !oldFileName.isEmpty() && !oldFileName.equals(targetFileName)) {
+                        shouldDeleteOld = true;
+                    }
                 }
             }
 
+            File dir = getSubjectDir(targetFolder);
             File targetFile = new File(dir, targetFileName);
             if (!writeSlideFileAtomic(targetFile, snapshot)) {
                 return oldFileName != null ? oldFileName : "";
             }
 
-            if (shouldDeleteOld) {
-                File oldFile = new File(dir, oldFileName);
+            if (shouldDeleteOld && oldFolder != null && !oldFolder.isEmpty()) {
+                File oldFile = new File(getSubjectDir(oldFolder), oldFileName);
                 if (oldFile.exists() && !oldFileName.startsWith("deleted_")) {
                     oldFile.delete();
                 }
             }
 
-            long preservedExported = existing != null ? Math.max(existing.exportedAtMs, snapshot.exportedAtMs) : snapshot.exportedAtMs;
+            long preservedExported = existing != null
+                    ? Math.max(existing.exportedAtMs, snapshot.exportedAtMs)
+                    : snapshot.exportedAtMs;
             boolean finalFlag = alreadyFinalized || snapshot.isFinalized;
+
             SlideMeta updated = new SlideMeta(
                     snapshot.slideId,
                     snapshot.pageNumber,
@@ -260,13 +290,13 @@ public final class SlideRepository {
                     snapshot.updatedAtMs,
                     preservedExported,
                     true,
-                    folder,
+                    targetFolder,
                     targetFileName,
                     finalFlag
             );
             metaMap.put(snapshot.slideId, updated);
             snapshot.savedFileName = targetFileName;
-            snapshot.periodFolder = folder;
+            snapshot.periodFolder = targetFolder;
             snapshot.isFinalized = finalFlag;
             persistIndexLocked();
             return targetFileName;
@@ -274,11 +304,9 @@ public final class SlideRepository {
     }
 
     /**
-     * Careful Trash/Clear handler:
-     * - Never deletes or overwrites an existing saved slide with an empty file.
-     * - Saves the non-empty slide into its period folder as deleted_<timestamp>_<slideId>.slb.
-     * - Removes any non-deleted duplicate for that exact slideId so the PDF won't duplicate it,
-     *   while guaranteeing the deleted slide is preserved AND bundled into the period PDF.
+     * Non-destructive Trash/Clear snapshot:
+     * - Saves non-empty slide as deleted_<timestamp>_<slideId>.slb (never creates empty files).
+     * - Included in period PDF & Google Drive uploads (never skipped).
      */
     public void saveDeletedSnapshotAsync(final SlideData snapshot) {
         if (snapshot == null || !snapshot.hasVisibleInk()) return;
@@ -299,33 +327,44 @@ public final class SlideRepository {
         }
         synchronized (lock) {
             SlideMeta existing = metaMap.get(snapshot.slideId);
-            String folder = (existing != null && existing.periodFolder != null && !existing.periodFolder.isEmpty())
-                    ? existing.periodFolder
-                    : snapshot.periodFolder;
-            if (folder == null || folder.isEmpty()) {
-                folder = PeriodSchedule.resolvePeriodFolder(appContext, System.currentTimeMillis());
+            long nowMs = System.currentTimeMillis();
+            PeriodSchedule.ResolvedSlot active = PeriodSchedule.resolveActiveSlot(appContext, nowMs);
+
+            String folder;
+            if (existing != null && existing.isFinalized && existing.periodFolder != null && !existing.periodFolder.isEmpty()) {
+                folder = existing.periodFolder;
+            } else if (active.isNoSave) {
+                // Even if cleared during NO SAVES, preserve non-empty notes into existing folder or OtherTeacherJunk
+                folder = (existing != null && existing.periodFolder != null && !existing.periodFolder.isEmpty())
+                        ? existing.periodFolder : PeriodSchedule.FOLDER_JUNK;
+            } else {
+                folder = active.folderName;
             }
-            File dir = getPeriodDir(folder);
+
+            File dir = getSubjectDir(folder);
             String oldFileName = existing != null ? existing.savedFileName : snapshot.savedFileName;
-            long ts = System.currentTimeMillis();
-            String deletedName = "deleted_" + PeriodSchedule.formatFileTimestamp(ts) + "_" + snapshot.slideId + ".slb";
+            String oldFolder = existing != null ? existing.periodFolder : snapshot.periodFolder;
+
+            // Preserve original file timestamp if deleting an already-saved file inside same folder
+            // so it remains inside its original period window for PDF bundling!
+            long tsForName = nowMs;
+            if (oldFileName != null && !oldFileName.isEmpty() && folder.equals(oldFolder)) {
+                tsForName = parseTimestampFromFilename(oldFileName, nowMs);
+            }
+            String deletedName = "deleted_" + PeriodSchedule.formatFileTimestamp(tsForName) + "_" + snapshot.slideId + ".slb";
 
             File targetFile = new File(dir, deletedName);
             if (!writeSlideFileAtomic(targetFile, snapshot)) {
                 return "";
             }
 
-            // If a non-deleted copy existed for this exact slide before clearing, replace it with the deleted_ copy
-            // so the period folder keeps the full content without duplicating the same slide twice in the PDF.
-            if (oldFileName != null && !oldFileName.isEmpty() && !oldFileName.startsWith("deleted_")) {
+            if (oldFileName != null && !oldFileName.isEmpty() && !oldFileName.startsWith("deleted_") && folder.equals(oldFolder)) {
                 File oldFile = new File(dir, oldFileName);
                 if (oldFile.exists()) {
                     oldFile.delete();
                 }
             }
 
-            // Detach the cleared slideId from the deleted file so any NEW notes written on the cleared canvas
-            // will save to a brand-new file instead of overwriting deleted_*.slb!
             if (existing != null) {
                 existing.savedFileName = "";
                 existing.isFinalized = false;
@@ -344,7 +383,7 @@ public final class SlideRepository {
             if (meta.savedFileName == null || meta.savedFileName.isEmpty()) {
                 return fallbackEmptySlide(meta);
             }
-            File file = new File(getPeriodDir(meta.periodFolder), meta.savedFileName);
+            File file = new File(getSubjectDir(meta.periodFolder), meta.savedFileName);
             if (!file.exists()) {
                 return fallbackEmptySlide(meta);
             }
@@ -358,13 +397,12 @@ public final class SlideRepository {
     }
 
     /**
-     * Source-of-truth period folder scan for PDF bundling (Section 8.5):
-     * Reads all .slb files (including deleted_*.slb) in the specified period folder whose
-     * file timestamp falls within [windowStartMs, windowEndMs], ordered chronologically/by page.
+     * Scans a Subject folder for all .slb files (INCLUDING deleted_*.slb) whose created filename
+     * timestamp falls within [windowStartMs, windowEndMs], ordered chronologically.
      */
-    public List<File> listPeriodFolderFilesForWindow(String periodFolder, long windowStartMs, long windowEndMs) {
+    public List<File> listSubjectFilesForWindow(String subjectFolder, long windowStartMs, long windowEndMs) {
         synchronized (lock) {
-            File dir = getPeriodDir(periodFolder);
+            File dir = getSubjectDir(subjectFolder);
             File[] raw = dir.listFiles();
             List<File> matches = new ArrayList<>();
             if (raw == null) return matches;
@@ -377,59 +415,38 @@ public final class SlideRepository {
                     matches.add(f);
                 }
             }
-            Collections.sort(matches, new Comparator<File>() {
-                @Override
-                public int compare(File a, File b) {
-                    long ta = parseTimestampFromFilename(a.getName(), a.lastModified());
-                    long tb = parseTimestampFromFilename(b.getName(), b.lastModified());
-                    int c = Long.compare(ta, tb);
-                    return c != 0 ? c : a.getName().compareTo(b.getName());
-                }
-            });
+            sortFilesChronologically(matches);
             return matches;
         }
     }
 
     /**
-     * Groups unexported junk .slb files in OtherTeacherJunk/ by their IST date (YYYY-MM-DD).
+     * Lists all unexported .slb files (INCLUDING deleted_*.slb) in OtherTeacherJunk/
+     * whose timestamp is older than cutoffMs (e.g., before today's start or 15 min old).
      */
-    public Map<String, List<File>> groupJunkFilesByIstDate(ExportLogDb exportedTracker) {
+    public List<File> listUnexportedJunkFiles(ExportLogDb exportedTracker, long maxTimestampMs) {
         synchronized (lock) {
-            Map<String, List<File>> grouped = new TreeMap<>();
-            File dir = getPeriodDir(PeriodSchedule.FOLDER_JUNK);
+            List<File> out = new ArrayList<>();
+            File dir = getSubjectDir(PeriodSchedule.FOLDER_JUNK);
             File[] raw = dir.listFiles();
-            if (raw == null) return grouped;
+            if (raw == null) return out;
 
             for (int i = 0; i < raw.length; i++) {
                 File f = raw[i];
                 if (!f.isFile() || !f.getName().endsWith(".slb")) continue;
                 long fileTs = parseTimestampFromFilename(f.getName(), f.lastModified());
-                String ymd = PeriodSchedule.formatIstDate(fileTs);
+                if (fileTs > maxTimestampMs) continue;
                 if (exportedTracker != null && exportedTracker.isSlideFileAlreadyExported(f.getAbsolutePath(), f.lastModified())) {
                     continue;
                 }
-                List<File> list = grouped.get(ymd);
-                if (list == null) {
-                    list = new ArrayList<>();
-                    grouped.put(ymd, list);
-                }
-                list.add(f);
+                out.add(f);
             }
-            for (List<File> list : grouped.values()) {
-                Collections.sort(list, new Comparator<File>() {
-                    @Override
-                    public int compare(File a, File b) {
-                        long ta = parseTimestampFromFilename(a.getName(), a.lastModified());
-                        long tb = parseTimestampFromFilename(b.getName(), b.lastModified());
-                        return Long.compare(ta, tb);
-                    }
-                });
-            }
-            return grouped;
+            sortFilesChronologically(out);
+            return out;
         }
     }
 
-    public SlideData readSlideFile(File file, String fallbackId, String periodFolder,
+    public SlideData readSlideFile(File file, String fallbackId, String subjectFolder,
                                    String fileName, boolean isFinalized) {
         if (file == null || !file.exists()) return null;
         try (DataInputStream dis = new DataInputStream(new BufferedInputStream(new FileInputStream(file), 16384))) {
@@ -448,7 +465,7 @@ public final class SlideRepository {
             if (strokeCount < 0 || strokeCount > SlideData.MAX_STROKES_PER_SLIDE) {
                 return null;
             }
-            SlideData slide = new SlideData(fallbackId, pageNum, bg, grid, periodFolder, created);
+            SlideData slide = new SlideData(fallbackId, pageNum, bg, grid, subjectFolder, created);
             slide.updatedAtMs = updated;
             slide.exportedAtMs = exported;
             slide.savedFileName = fileName;
@@ -468,7 +485,7 @@ public final class SlideRepository {
                     float y = dis.readFloat();
                     s.forceAddPoint(x, y);
                 }
-                if (s.count > 0 && type != 2) { // ignore legacy TYPE_AREA_ERASER if any
+                if (s.count > 0 && type != 2) {
                     slide.strokes.add(s);
                 }
             }
@@ -523,9 +540,6 @@ public final class SlideRepository {
         return true;
     }
 
-    /**
-     * Parses yyyyMMdd_HHmmss_SSS from "[deleted_]yyyyMMdd_HHmmss_SSS_s_0001.slb" in IST.
-     */
     public static long parseTimestampFromFilename(String name, long fallbackMs) {
         if (name == null) return fallbackMs;
         String clean = name.startsWith("deleted_") ? name.substring(8) : name;
@@ -538,6 +552,18 @@ public final class SlideRepository {
         } catch (Throwable e) {
             return fallbackMs;
         }
+    }
+
+    private static void sortFilesChronologically(List<File> files) {
+        Collections.sort(files, new Comparator<File>() {
+            @Override
+            public int compare(File a, File b) {
+                long ta = parseTimestampFromFilename(a.getName(), a.lastModified());
+                long tb = parseTimestampFromFilename(b.getName(), b.lastModified());
+                int c = Long.compare(ta, tb);
+                return c != 0 ? c : a.getName().compareTo(b.getName());
+            }
+        });
     }
 
     private static SlideData fallbackEmptySlide(SlideMeta meta) {
@@ -597,16 +623,16 @@ public final class SlideRepository {
         File tmp = new File(internalMetaDir, "index.tsv.tmp");
         try (BufferedWriter bw = new BufferedWriter(new FileWriter(tmp))) {
             for (SlideMeta m : metaMap.values()) {
-                bw.write(m.slideId); bw.write('	');
-                bw.write(Integer.toString(m.pageNumber)); bw.write('	');
-                bw.write(Integer.toString(m.backgroundColor)); bw.write('	');
-                bw.write(m.gridEnabled ? "1" : "0"); bw.write('	');
-                bw.write(Long.toString(m.createdAtMs)); bw.write('	');
-                bw.write(Long.toString(m.updatedAtMs)); bw.write('	');
-                bw.write(Long.toString(m.exportedAtMs)); bw.write('	');
-                bw.write(m.hasInk ? "1" : "0"); bw.write('	');
-                bw.write(m.periodFolder != null ? m.periodFolder : ""); bw.write('	');
-                bw.write(m.savedFileName != null ? m.savedFileName : ""); bw.write('	');
+                bw.write(m.slideId); bw.write('\t');
+                bw.write(Integer.toString(m.pageNumber)); bw.write('\t');
+                bw.write(Integer.toString(m.backgroundColor)); bw.write('\t');
+                bw.write(m.gridEnabled ? "1" : "0"); bw.write('\t');
+                bw.write(Long.toString(m.createdAtMs)); bw.write('\t');
+                bw.write(Long.toString(m.updatedAtMs)); bw.write('\t');
+                bw.write(Long.toString(m.exportedAtMs)); bw.write('\t');
+                bw.write(m.hasInk ? "1" : "0"); bw.write('\t');
+                bw.write(m.periodFolder != null ? m.periodFolder : ""); bw.write('\t');
+                bw.write(m.savedFileName != null ? m.savedFileName : ""); bw.write('\t');
                 bw.write(m.isFinalized ? "1" : "0");
                 bw.newLine();
             }

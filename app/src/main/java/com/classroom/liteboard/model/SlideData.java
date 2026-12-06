@@ -5,8 +5,8 @@ import java.util.List;
 
 /**
  * Lightweight vector representation of a single whiteboard slide.
- * Tracks period folder ownership, native timestamped filename, and whether this slide
- * is finalized (so editing an earlier slide overwrites its original filename in-place).
+ * Tracks subject folder ownership, native timestamped filename, finalized state,
+ * total strokes (>15 rule), and 7-stroke chunk counter (reset to 1 on Undo).
  */
 public final class SlideData {
     public static final int DEFAULT_BG_COLOR = 0xFF333E3E;
@@ -20,14 +20,16 @@ public final class SlideData {
     public long updatedAtMs;
     public long exportedAtMs;
 
-    // Period folder name (e.g., "Period1".."Period5", "OtherTeacherJunk")
+    // Subject folder name (e.g., "Subject 1".."Subject 7", custom period folder, or "OtherTeacherJunk")
     public String periodFolder;
-    // Current saved filename in periodFolder (e.g., "20261206_101522_123_s_0001.slb")
+    // Saved filename inside periodFolder (e.g., "20261206_101522_123_s_0001.slb")
     public String savedFileName;
-    // Once finalized (via '+', manual save, or loaded from disk), edits keep savedFileName unchanged
+    // Once finalized (via '+', navigating away, or loaded from disk), edits overwrite same file/timestamp
     public boolean isFinalized;
-    // Count of user strokes added on this slide (used for >15 stroke periodic-save trigger)
+    // Total user strokes on this slide (used for >15 strokes 4.5-min periodic save rule)
     public int userStrokeCounter;
+    // Active 7-stroke chunk progress (0..7; Undo resets to 0 so next stroke starts at 1 of 7)
+    public int chunkStrokeCounter;
 
     public final List<Stroke> strokes;
 
@@ -37,13 +39,14 @@ public final class SlideData {
         this.pageNumber = pageNumber;
         this.backgroundColor = backgroundColor;
         this.gridEnabled = gridEnabled;
-        this.periodFolder = periodFolder != null ? periodFolder : "OtherTeacherJunk";
+        this.periodFolder = (periodFolder != null && !periodFolder.isEmpty()) ? periodFolder : "OtherTeacherJunk";
         this.createdAtMs = nowMs;
         this.updatedAtMs = nowMs;
         this.exportedAtMs = 0L;
         this.savedFileName = "";
         this.isFinalized = false;
         this.userStrokeCounter = 0;
+        this.chunkStrokeCounter = 0;
         this.strokes = new ArrayList<>();
     }
 
@@ -57,6 +60,13 @@ public final class SlideData {
         return false;
     }
 
+    public void clearCachedPaths() {
+        for (int i = 0; i < strokes.size(); i++) {
+            Stroke s = strokes.get(i);
+            if (s != null) s.clearCachedPath();
+        }
+    }
+
     public SlideData snapshotForIo() {
         SlideData copy = new SlideData(slideId, pageNumber, backgroundColor, gridEnabled, periodFolder, createdAtMs);
         copy.updatedAtMs = updatedAtMs;
@@ -64,6 +74,7 @@ public final class SlideData {
         copy.savedFileName = savedFileName;
         copy.isFinalized = isFinalized;
         copy.userStrokeCounter = userStrokeCounter;
+        copy.chunkStrokeCounter = chunkStrokeCounter;
         for (int i = 0; i < strokes.size(); i++) {
             Stroke st = strokes.get(i);
             if (st != null && st.count > 0) {

@@ -20,16 +20,19 @@ import java.util.Deque;
 import java.util.List;
 
 /**
- * Milestone 1.2 Crash-Hardened, Ultra-Low-RAM Vector Whiteboard Surface.
- * - Single reused RGB_565 backing bitmap (~4.1 MB max) with automatic OOM step-down fallback.
- * - Ink-only Square Area Eraser (visible thin transparent square outline, 3 sizes, never erases bg/grid).
- * - Preserved Stroke Eraser (ink-only).
- * - 1-Finger Writing Mode: single-pointer writing + standard pinch-to-zoom (spread=in, pinch=out)
- *   + two-finger directional pan (up/down/left/right).
- * - 3-Finger Writing Mode: up to 3 independent simultaneous strokes keyed by Android pointerId
- *   (zero connecting lines between fingers; pinch/pan disabled).
- * - Smart Palm / Hand Erasing in ANY mode (conservative thresholds; prioritizes 3 small fingers
- *   in 3-finger mode; erases ink only, never background/grid).
+ * LiteBoard_Final_1 Crash-Hardened, Ultra-Low-RAM Vector Whiteboard Surface.
+ *
+ * Key upgrades in LiteBoard_Final_1:
+ * - STATIC FULL-SCREEN GRID LINES: grid lines are rendered in screen/viewport space and NEVER
+ *   move, scale, or shrink into a corner during zoom-in, zoom-out, or two-finger panning.
+ * - Hybrid Rendering: at default 1.0x unpanned view, uses a single reused RGB_565 backing
+ *   bitmap (~4.1 MB max) for O(1) 60fps ink commits. Whenever zoomed or panned (zoomScale != 1
+ *   or pan != 0), renders crisp cached vector Paths with AABB viewport frustum culling so ink
+ *   is razor-sharp on zoom-in and never clips to a top-left box on zoom-out.
+ * - 7-Stroke Chunk Tracking: notifies MainActivity every 7th stroke; Undo resets chunk progress
+ *   back to 0 so the next stroke starts at 1 of 7.
+ * - Ink-only Square Area Eraser (thin transparent outline, 3 sizes) + Stroke Eraser + Smart Palm Erase.
+ * - 1-Finger (write + standard pinch-zoom + directional 2-finger pan) vs. 3-Finger simultaneous writing.
  */
 public final class WhiteboardView extends View {
     public static final int TOOL_THIN_PEN = 0;
@@ -37,20 +40,21 @@ public final class WhiteboardView extends View {
     public static final int TOOL_STROKE_ERASER = 2;
     public static final int TOOL_AREA_ERASER = 3;
 
-    private static final int MAX_UNDO_STEPS = 25;
+    public static final int CHUNK_SIZE = 7;
+    private static final int MAX_UNDO_STEPS = 20;
     private static final int MAX_SIMULTANEOUS_POINTERS = 3;
 
-    // Conservative palm detection thresholds (never triggered by a single small fingertip/stylus)
+    // Conservative palm detection thresholds (never triggered by a single fingertip/stylus)
     private static final float PALM_TOUCH_MAJOR_THRESHOLD = 105f;
     private static final float PALM_TOUCH_MINOR_THRESHOLD = 85f;
     private static final float PALM_SIZE_THRESHOLD = 0.45f;
     private static final float PALM_CLUSTER_MAX_SPAN = 420f;
-    private static final float MIN_ZOOM = 0.5f;
+    private static final float MIN_ZOOM = 0.35f;
     private static final float MAX_ZOOM = 4.0f;
 
     public interface OnCanvasChangedListener {
         void onUndoRedoStateChanged(boolean canUndo, boolean canRedo);
-        void onStrokeCommitted(int totalUserStrokesOnSlide);
+        void onStrokeCommitted(int totalUserStrokesOnSlide, boolean reachedChunkBoundary);
     }
 
     private final Object strokeLock = new Object();
@@ -76,21 +80,18 @@ public final class WhiteboardView extends View {
     private float strokeEraserRadius = 36f;
     private boolean multiFingerMode = false;
 
-    // Multi-touch independent stroke map keyed by Android pointerId
     private final SparseArray<Stroke> activeStrokes = new SparseArray<>(4);
     private long firstPointerDownMs = 0L;
 
-    // Gesture states
     private boolean gestureIsPalmErase = false;
     private boolean gestureIsPanZoom = false;
     private boolean gestureErasedAnyStroke = false;
     private List<Stroke> preEraseSnapshot;
 
-    // Visible square outline state (in virtual 1920x1080 coordinates)
     private boolean showEraserOutline = false;
     private final RectF eraserOutlineVirtual = new RectF();
+    private final RectF reusableStepRect = new RectF();
 
-    // 1-Finger mode Pan & Zoom state
     private float zoomScale = 1.0f;
     private float panX = 0f;
     private float panY = 0f;
@@ -116,7 +117,6 @@ public final class WhiteboardView extends View {
         activePaint.setStrokeCap(Paint.Cap.ROUND);
         activePaint.setStrokeJoin(Paint.Join.ROUND);
 
-        // Very thin, subtle, transparent-inside square outline for area & palm eraser
         float density = Math.max(1f, context.getResources().getDisplayMetrics().density);
         eraserOutlinePaint.setStyle(Paint.Style.STROKE);
         eraserOutlinePaint.setColor(0xB8FFFFFF);
@@ -132,6 +132,9 @@ public final class WhiteboardView extends View {
 
     public void setSlide(SlideData slide) {
         synchronized (strokeLock) {
+            if (this.currentSlide != null) {
+                this.currentSlide.clearCachedPaths();
+            }
             this.currentSlide = slide;
             this.activeStrokes.clear();
             this.undoStack.clear();
@@ -175,6 +178,9 @@ public final class WhiteboardView extends View {
             while (undoStack.size() > 5) {
                 undoStack.removeLast();
             }
+            if (currentSlide != null) {
+                currentSlide.clearCachedPaths();
+            }
         }
         notifyUndoRedo();
     }
@@ -206,6 +212,7 @@ public final class WhiteboardView extends View {
             this.panX = 0f;
             this.panY = 0f;
         }
+        redrawAllToBacking();
         invalidate();
     }
 
@@ -214,35 +221,23 @@ public final class WhiteboardView extends View {
         this.thinPenWidth = width;
     }
 
-    public int getThinPenColor() {
-        return thinPenColor;
-    }
-
-    public float getThinPenWidth() {
-        return thinPenWidth;
-    }
+    public int getThinPenColor() { return thinPenColor; }
+    public float getThinPenWidth() { return thinPenWidth; }
 
     public void setThickPen(int color, float width) {
         this.thickPenColor = color;
         this.thickPenWidth = width;
     }
 
-    public int getThickPenColor() {
-        return thickPenColor;
-    }
-
-    public float getThickPenWidth() {
-        return thickPenWidth;
-    }
+    public int getThickPenColor() { return thickPenColor; }
+    public float getThickPenWidth() { return thickPenWidth; }
 
     public void setEraserSize(float size) {
         this.areaEraserSize = size;
         this.strokeEraserRadius = Math.max(24f, size * 0.75f);
     }
 
-    public float getEraserSize() {
-        return areaEraserSize;
-    }
+    public float getEraserSize() { return areaEraserSize; }
 
     public void setBackgroundColorAndGrid(int color, boolean gridEnabled) {
         synchronized (strokeLock) {
@@ -267,6 +262,10 @@ public final class WhiteboardView extends View {
         }
     }
 
+    /**
+     * Undo restores previous stroke state AND resets the 7-stroke chunk counter back to 0
+     * (so the next drawn stroke becomes stroke 1 of 7).
+     */
     public void undo() {
         int count = -1;
         synchronized (strokeLock) {
@@ -276,13 +275,14 @@ public final class WhiteboardView extends View {
             List<Stroke> prev = undoStack.pop();
             currentSlide.strokes.clear();
             currentSlide.strokes.addAll(prev);
+            currentSlide.chunkStrokeCounter = 0; // Reset 7-stroke chunk back to start (1st of 7 next)
             currentSlide.updatedAtMs = System.currentTimeMillis();
             count = currentSlide.userStrokeCounter;
         }
         redrawAllToBacking();
         invalidate();
         notifyUndoRedo();
-        if (count >= 0) notifyStrokeCommitted(count);
+        if (count >= 0) notifyStrokeCommitted(count, false);
     }
 
     public void redo() {
@@ -300,24 +300,21 @@ public final class WhiteboardView extends View {
         redrawAllToBacking();
         invalidate();
         notifyUndoRedo();
-        if (count >= 0) notifyStrokeCommitted(count);
+        if (count >= 0) notifyStrokeCommitted(count, false);
     }
 
-    /**
-     * Clears the visual canvas (Undo still works) and resets the slide's file binding so
-     * any new strokes written after Trash will save as a brand-new file rather than overwriting
-     * the preserved deleted_*.slb recovery snapshot.
-     */
     public void clearPageVisualOnly() {
         synchronized (strokeLock) {
             if (currentSlide == null) return;
             if (!currentSlide.strokes.isEmpty()) {
                 pushUndoStateLocked();
+                currentSlide.clearCachedPaths();
                 currentSlide.strokes.clear();
             }
             currentSlide.savedFileName = "";
             currentSlide.isFinalized = false;
             currentSlide.userStrokeCounter = 0;
+            currentSlide.chunkStrokeCounter = 0;
             currentSlide.updatedAtMs = System.currentTimeMillis();
         }
         redrawAllToBacking();
@@ -373,44 +370,89 @@ public final class WhiteboardView extends View {
         }
     }
 
+    private boolean isDefaultViewTransform() {
+        return Math.abs(zoomScale - 1.0f) < 0.001f
+                && Math.abs(panX) < 0.5f
+                && Math.abs(panY) < 0.5f;
+    }
+
+    /**
+     * Draws completely STATIC full-screen grid lines in screen space (0..viewW, 0..viewH).
+     * Never moves, shifts, or shrinks during zoom-in, zoom-out, or two-finger pan!
+     */
+    private void drawStaticScreenGrid(Canvas canvas, int viewW, int viewH) {
+        float stepX = Math.max(24f, 60f * baseScaleX);
+        float stepY = Math.max(24f, 60f * baseScaleY);
+        for (float x = stepX; x < viewW; x += stepX) {
+            canvas.drawLine(x, 0f, x, viewH, gridPaint);
+        }
+        for (float y = stepY; y < viewH; y += stepY) {
+            canvas.drawLine(0f, y, viewW, y, gridPaint);
+        }
+    }
+
     @Override
     protected void onDraw(Canvas canvas) {
+        int viewW = getWidth();
+        int viewH = getHeight();
+        if (viewW <= 0 || viewH <= 0) return;
+
         int bgColor = SlideData.DEFAULT_BG_COLOR;
+        boolean gridOn = true;
         synchronized (strokeLock) {
             if (currentSlide != null) {
                 bgColor = currentSlide.backgroundColor;
+                gridOn = currentSlide.gridEnabled;
             }
         }
+
+        // 1. Always paint full-screen background color
         canvas.drawColor(bgColor);
 
-        canvas.save();
-        canvas.translate(panX, panY);
-        canvas.scale(zoomScale, zoomScale);
+        boolean defaultView = isDefaultViewTransform();
 
-        if (backingBitmap != null && !backingBitmap.isRecycled()) {
+        if (defaultView && backingBitmap != null && !backingBitmap.isRecycled()) {
+            // Fast O(1) path at 1.0x unpanned: backingBitmap already has bg + static grid + committed strokes
             canvas.drawBitmap(backingBitmap, srcRect, dstRect, bitmapPaint);
         } else {
+            // Zoomed or panned view (or bitmap fallback):
+            // A) Draw STATIC full-screen grid lines in untransformed screen space (never moves/shrinks!)
+            if (gridOn) {
+                drawStaticScreenGrid(canvas, viewW, viewH);
+            }
+
+            // B) Draw committed vector strokes in transformed virtual space with AABB viewport culling
+            float visMinX = screenToVirtualX(0f) - 100f;
+            float visMinY = screenToVirtualY(0f) - 100f;
+            float visMaxX = screenToVirtualX(viewW) + 100f;
+            float visMaxY = screenToVirtualY(viewH) + 100f;
+
+            canvas.save();
+            canvas.translate(panX, panY);
+            canvas.scale(zoomScale * baseScaleX, zoomScale * baseScaleY);
             synchronized (strokeLock) {
                 if (currentSlide != null) {
-                    canvas.save();
-                    canvas.scale(baseScaleX, baseScaleY);
-                    for (int i = 0; i < currentSlide.strokes.size(); i++) {
-                        Stroke st = currentSlide.strokes.get(i);
+                    List<Stroke> strokes = currentSlide.strokes;
+                    for (int i = 0; i < strokes.size(); i++) {
+                        Stroke st = strokes.get(i);
                         if (st == null || st.count == 0) continue;
+                        if (st.maxX < visMinX || st.minX > visMaxX || st.maxY < visMinY || st.minY > visMaxY) {
+                            continue;
+                        }
                         configurePaintForStroke(activePaint, st);
-                        st.buildPath(tempPath);
-                        canvas.drawPath(tempPath, activePaint);
+                        canvas.drawPath(st.getOrBuildCachedPath(), activePaint);
                     }
-                    canvas.restore();
                 }
             }
+            canvas.restore();
         }
 
-        // Draw all active live strokes (1 in 1-finger mode, up to 3 in 3-finger mode)
+        // 2. Draw all active live strokes (1 in 1-finger mode, up to 3 in 3-finger mode)
         synchronized (strokeLock) {
             if (activeStrokes.size() > 0) {
                 canvas.save();
-                canvas.scale(baseScaleX, baseScaleY);
+                canvas.translate(panX, panY);
+                canvas.scale(zoomScale * baseScaleX, zoomScale * baseScaleY);
                 for (int i = 0; i < activeStrokes.size(); i++) {
                     Stroke st = activeStrokes.valueAt(i);
                     if (st == null || st.count == 0) continue;
@@ -421,9 +463,8 @@ public final class WhiteboardView extends View {
                 canvas.restore();
             }
         }
-        canvas.restore();
 
-        // Draw visible thin transparent square outline while Area Erasing or Palm Erasing
+        // 3. Draw visible thin transparent square outline while Area Erasing or Palm Erasing
         if (showEraserOutline) {
             float l = panX + eraserOutlineVirtual.left * baseScaleX * zoomScale;
             float t = panY + eraserOutlineVirtual.top * baseScaleY * zoomScale;
@@ -434,19 +475,15 @@ public final class WhiteboardView extends View {
     }
 
     private float screenToVirtualX(float sx) {
-        return (sx - panX) / (baseScaleX * zoomScale);
+        float denom = Math.max(0.01f, baseScaleX * zoomScale);
+        return (sx - panX) / denom;
     }
 
     private float screenToVirtualY(float sy) {
-        return (sy - panY) / (baseScaleY * zoomScale);
+        float denom = Math.max(0.01f, baseScaleY * zoomScale);
+        return (sy - panY) / denom;
     }
 
-    /**
-     * Conservative palm / back-of-hand contact detector:
-     * - Single small fingertip or stylus tip NEVER triggers palm erase.
-     * - In 3-finger writing mode, 3 distinct small fingers ALWAYS draw; only a large palm-sized
-     *   contact (or 4+ tightly clustered fingers) triggers palm erasing.
-     */
     private boolean isPalmContact(MotionEvent event) {
         int count = event.getPointerCount();
         for (int i = 0; i < count; i++) {
@@ -462,7 +499,6 @@ public final class WhiteboardView extends View {
                 return true;
             }
         }
-        // 4+ simultaneous fingers clustered closely -> palm/hand swipe erase
         if (count >= 4) {
             float minX = Float.MAX_VALUE, maxX = -Float.MAX_VALUE;
             float minY = Float.MAX_VALUE, maxY = -Float.MAX_VALUE;
@@ -482,7 +518,7 @@ public final class WhiteboardView extends View {
     }
 
     private void computePalmRect(MotionEvent event, RectF outRect) {
-        int count = event.getPointerCount();
+        int count = Math.max(1, event.getPointerCount());
         float sumX = 0f, sumY = 0f;
         float maxSpan = 90f;
         float minX = Float.MAX_VALUE, maxX = -Float.MAX_VALUE;
@@ -516,74 +552,77 @@ public final class WhiteboardView extends View {
             if (currentSlide == null) return true;
         }
 
-        int action = event.getActionMasked();
-        int actionIndex = event.getActionIndex();
-        int pointerCount = event.getPointerCount();
+        try {
+            int action = event.getActionMasked();
+            int actionIndex = event.getActionIndex();
+            int pointerCount = event.getPointerCount();
+            if (pointerCount <= 0) return true;
 
-        // 1. Check for palm/hand erasing across ANY tool or writing mode
-        if (!gestureIsPalmErase && (action == MotionEvent.ACTION_DOWN
-                || action == MotionEvent.ACTION_POINTER_DOWN
-                || action == MotionEvent.ACTION_MOVE)) {
-            if (isPalmContact(event)) {
-                synchronized (strokeLock) {
-                    // Cancel any tiny accidental starter strokes from palm landing
-                    for (int i = activeStrokes.size() - 1; i >= 0; i--) {
-                        Stroke s = activeStrokes.valueAt(i);
-                        if (s == null || s.count <= 6) {
-                            activeStrokes.removeAt(i);
-                        }
-                    }
-                }
-                gestureIsPalmErase = true;
-                gestureIsPanZoom = false;
-                gestureErasedAnyStroke = false;
-                preEraseSnapshot = null;
-            }
-        }
-
-        if (gestureIsPalmErase) {
-            handlePalmErase(event, action);
-            return true;
-        }
-
-        // 2. 1-Finger Mode: Handle 2-finger pinch-to-zoom & directional pan
-        if (!multiFingerMode && (activeTool == TOOL_THIN_PEN || activeTool == TOOL_THICK_PEN)) {
-            if (action == MotionEvent.ACTION_POINTER_DOWN && pointerCount == 2) {
-                // Cancel tiny starter stroke if 2nd finger lands quickly for intentional pinch/pan
-                long dt = System.currentTimeMillis() - firstPointerDownMs;
-                synchronized (strokeLock) {
-                    if (dt < 200L) {
+            // 1. Palm/hand erasing works in ANY tool or writing mode
+            if (!gestureIsPalmErase && (action == MotionEvent.ACTION_DOWN
+                    || action == MotionEvent.ACTION_POINTER_DOWN
+                    || action == MotionEvent.ACTION_MOVE)) {
+                if (isPalmContact(event)) {
+                    synchronized (strokeLock) {
                         for (int i = activeStrokes.size() - 1; i >= 0; i--) {
                             Stroke s = activeStrokes.valueAt(i);
-                            if (s == null || s.count <= 8) {
+                            if (s == null || s.count <= 6) {
                                 activeStrokes.removeAt(i);
                             }
                         }
-                    } else {
-                        commitAllActiveStrokesLocked();
                     }
+                    gestureIsPalmErase = true;
+                    gestureIsPanZoom = false;
+                    gestureErasedAnyStroke = false;
+                    preEraseSnapshot = null;
                 }
-                gestureIsPanZoom = true;
-                prevMidX = (event.getX(0) + event.getX(1)) * 0.5f;
-                prevMidY = (event.getY(0) + event.getY(1)) * 0.5f;
-                prevSpan = distance(event.getX(0), event.getY(0), event.getX(1), event.getY(1));
-                invalidate();
+            }
+
+            if (gestureIsPalmErase) {
+                handlePalmErase(event, action);
                 return true;
             }
-            if (gestureIsPanZoom) {
-                handlePanZoom(event, action);
+
+            // 2. 1-Finger Mode: Standard Pinch-to-Zoom + 2-Finger Directional Pan
+            if (!multiFingerMode && (activeTool == TOOL_THIN_PEN || activeTool == TOOL_THICK_PEN)) {
+                if (action == MotionEvent.ACTION_POINTER_DOWN && pointerCount == 2) {
+                    long dt = System.currentTimeMillis() - firstPointerDownMs;
+                    synchronized (strokeLock) {
+                        if (dt < 200L) {
+                            for (int i = activeStrokes.size() - 1; i >= 0; i--) {
+                                Stroke s = activeStrokes.valueAt(i);
+                                if (s == null || s.count <= 8) {
+                                    activeStrokes.removeAt(i);
+                                }
+                            }
+                        } else {
+                            commitAllActiveStrokesLocked();
+                        }
+                    }
+                    gestureIsPanZoom = true;
+                    prevMidX = (event.getX(0) + event.getX(1)) * 0.5f;
+                    prevMidY = (event.getY(0) + event.getY(1)) * 0.5f;
+                    prevSpan = distance(event.getX(0), event.getY(0), event.getX(1), event.getY(1));
+                    invalidate();
+                    return true;
+                }
+                if (gestureIsPanZoom) {
+                    handlePanZoom(event, action);
+                    return true;
+                }
+            }
+
+            // 3. Dedicated Eraser tools (Stroke Eraser & Square Area Eraser)
+            if (activeTool == TOOL_STROKE_ERASER || activeTool == TOOL_AREA_ERASER) {
+                handleExplicitEraser(event, action);
                 return true;
             }
-        }
 
-        // 3. Dedicated Eraser tools (Stroke Eraser & Square Area Eraser)
-        if (activeTool == TOOL_STROKE_ERASER || activeTool == TOOL_AREA_ERASER) {
-            handleExplicitEraser(event, action);
-            return true;
+            // 4. Pen Drawing (1-finger or up to 3-finger simultaneous independent strokes)
+            handlePenDrawing(event, action, actionIndex);
+        } catch (IllegalArgumentException ignoredPointerOob) {
+            // Guards against rare Android OEM MotionEvent pointerIndex race conditions
         }
-
-        // 4. Pen Drawing (1-finger or up to 3-finger independent multi-touch strokes)
-        handlePenDrawing(event, action, actionIndex);
         return true;
     }
 
@@ -617,14 +656,10 @@ public final class WhiteboardView extends View {
             float curMidY = (event.getY(0) + event.getY(1)) * 0.5f;
             float curSpan = distance(event.getX(0), event.getY(0), event.getX(1), event.getY(1));
 
-            float dx = curMidX - prevMidX;
-            float dy = curMidY - prevMidY;
+            panX += (curMidX - prevMidX);
+            panY += (curMidY - prevMidY);
 
-            // Pan in exact direction of two-finger movement (up/down/left/right)
-            panX += dx;
-            panY += dy;
-
-            // Standard pinch-to-zoom: spread apart (curSpan > prevSpan) = ZOOM IN; pinch together = ZOOM OUT
+            // Standard pinch-zoom: spread apart = zoom IN, pinch together = zoom OUT
             if (prevSpan > 24f && curSpan > 24f) {
                 float spanDiff = Math.abs(curSpan - prevSpan);
                 if (spanDiff > 2.0f) {
@@ -650,8 +685,8 @@ public final class WhiteboardView extends View {
         float h = getHeight();
         float scaledW = w * zoomScale;
         float scaledH = h * zoomScale;
-        float marginX = w * 0.65f;
-        float marginY = h * 0.65f;
+        float marginX = w * 0.75f;
+        float marginY = h * 0.75f;
         float minPanX = w - scaledW - marginX;
         float maxPanX = marginX;
         float minPanY = h - scaledH - marginY;
@@ -684,12 +719,11 @@ public final class WhiteboardView extends View {
             case MotionEvent.ACTION_MOVE: {
                 int hist = event.getHistorySize();
                 if (activeTool == TOOL_AREA_ERASER) {
-                    RectF stepRect = new RectF();
                     for (int h = 0; h < hist; h++) {
                         float hx = screenToVirtualX(event.getHistoricalX(0, h));
                         float hy = screenToVirtualY(event.getHistoricalY(0, h));
-                        setSquareAt(hx, hy, areaEraserSize, stepRect);
-                        eraseStrokesInsideRect(stepRect);
+                        setSquareAt(hx, hy, areaEraserSize, reusableStepRect);
+                        eraseStrokesInsideRect(reusableStepRect);
                     }
                     setSquareAt(vx, vy, areaEraserSize, eraserOutlineVirtual);
                     showEraserOutline = true;
@@ -736,7 +770,7 @@ public final class WhiteboardView extends View {
             }
 
             case MotionEvent.ACTION_POINTER_DOWN: {
-                if (!multiFingerMode) return;
+                if (!multiFingerMode || actionIndex < 0 || actionIndex >= event.getPointerCount()) return;
                 int pid = event.getPointerId(actionIndex);
                 float vx = screenToVirtualX(event.getX(actionIndex));
                 float vy = screenToVirtualY(event.getY(actionIndex));
@@ -782,7 +816,7 @@ public final class WhiteboardView extends View {
                         }
                     }
                 }
-                if (rollovers != null) {
+                if (rollovers != null && isDefaultViewTransform()) {
                     for (int i = 0; i < rollovers.size(); i++) {
                         drawStrokeOntoBacking(rollovers.get(i));
                     }
@@ -792,25 +826,33 @@ public final class WhiteboardView extends View {
             }
 
             case MotionEvent.ACTION_POINTER_UP: {
+                if (actionIndex < 0 || actionIndex >= event.getPointerCount()) return;
                 int pid = event.getPointerId(actionIndex);
                 float vx = screenToVirtualX(event.getX(actionIndex));
                 float vy = screenToVirtualY(event.getY(actionIndex));
                 Stroke finished = null;
                 int strokeCount = -1;
+                boolean hitChunk = false;
                 synchronized (strokeLock) {
                     Stroke st = activeStrokes.get(pid);
                     if (st != null) {
                         st.addPoint(vx, vy);
                         finished = commitStrokeLocked(st, true);
                         activeStrokes.remove(pid);
-                        if (currentSlide != null) strokeCount = currentSlide.userStrokeCounter;
+                        if (currentSlide != null) {
+                            strokeCount = currentSlide.userStrokeCounter;
+                            if (currentSlide.chunkStrokeCounter >= CHUNK_SIZE) {
+                                hitChunk = true;
+                                currentSlide.chunkStrokeCounter = 0;
+                            }
+                        }
                     }
                 }
                 if (finished != null) {
-                    drawStrokeOntoBacking(finished);
+                    if (isDefaultViewTransform()) drawStrokeOntoBacking(finished);
                     invalidate();
                     notifyUndoRedo();
-                    if (strokeCount >= 0) notifyStrokeCommitted(strokeCount);
+                    if (strokeCount >= 0) notifyStrokeCommitted(strokeCount, hitChunk);
                 }
                 break;
             }
@@ -819,27 +861,36 @@ public final class WhiteboardView extends View {
             case MotionEvent.ACTION_CANCEL: {
                 List<Stroke> finishedList = new ArrayList<>(3);
                 int strokeCount = -1;
+                boolean hitChunk = false;
                 synchronized (strokeLock) {
                     for (int i = 0; i < activeStrokes.size(); i++) {
                         int pid = activeStrokes.keyAt(i);
                         Stroke st = activeStrokes.valueAt(i);
                         int pIdx = event.findPointerIndex(pid);
-                        if (pIdx >= 0 && st != null) {
+                        if (pIdx >= 0 && pIdx < event.getPointerCount() && st != null) {
                             st.addPoint(screenToVirtualX(event.getX(pIdx)), screenToVirtualY(event.getY(pIdx)));
                         }
                         Stroke f = commitStrokeLocked(st, true);
                         if (f != null) finishedList.add(f);
                     }
                     activeStrokes.clear();
-                    if (currentSlide != null) strokeCount = currentSlide.userStrokeCounter;
+                    if (currentSlide != null) {
+                        strokeCount = currentSlide.userStrokeCounter;
+                        if (currentSlide.chunkStrokeCounter >= CHUNK_SIZE) {
+                            hitChunk = true;
+                            currentSlide.chunkStrokeCounter = 0;
+                        }
+                    }
                 }
                 if (!finishedList.isEmpty()) {
-                    for (int i = 0; i < finishedList.size(); i++) {
-                        drawStrokeOntoBacking(finishedList.get(i));
+                    if (isDefaultViewTransform()) {
+                        for (int i = 0; i < finishedList.size(); i++) {
+                            drawStrokeOntoBacking(finishedList.get(i));
+                        }
                     }
                     invalidate();
                     notifyUndoRedo();
-                    if (strokeCount >= 0) notifyStrokeCommitted(strokeCount);
+                    if (strokeCount >= 0) notifyStrokeCommitted(strokeCount, hitChunk);
                 }
                 break;
             }
@@ -849,7 +900,7 @@ public final class WhiteboardView extends View {
     private void commitAllActiveStrokesLocked() {
         for (int i = 0; i < activeStrokes.size(); i++) {
             Stroke f = commitStrokeLocked(activeStrokes.valueAt(i), true);
-            if (f != null) {
+            if (f != null && isDefaultViewTransform()) {
                 drawStrokeOntoBacking(f);
             }
         }
@@ -864,6 +915,7 @@ public final class WhiteboardView extends View {
         currentSlide.strokes.add(finished);
         if (incrementUserCount) {
             currentSlide.userStrokeCounter++;
+            currentSlide.chunkStrokeCounter++;
         }
         currentSlide.updatedAtMs = System.currentTimeMillis();
         return finished;
@@ -882,10 +934,6 @@ public final class WhiteboardView extends View {
         out.set(cx - half, cy - half, cx + half, cy + half);
     }
 
-    /**
-     * Ink-only square/rect area eraser via vector segment clipping.
-     * Never erases background color or grid lines.
-     */
     private void eraseStrokesInsideRect(RectF rect) {
         boolean modified = false;
         synchronized (strokeLock) {
@@ -913,14 +961,11 @@ public final class WhiteboardView extends View {
                 currentSlide.updatedAtMs = System.currentTimeMillis();
             }
         }
-        if (modified) {
+        if (modified && isDefaultViewTransform()) {
             redrawAllToBacking();
         }
     }
 
-    /**
-     * Preserved Stroke-mode eraser (erases whole touched ink stroke, never background/grid).
-     */
     private void eraseStrokesByHitTest(float vx, float vy, float radius) {
         boolean removedAny = false;
         synchronized (strokeLock) {
@@ -941,7 +986,7 @@ public final class WhiteboardView extends View {
             }
         }
         if (removedAny) {
-            redrawAllToBacking();
+            if (isDefaultViewTransform()) redrawAllToBacking();
             invalidate();
         }
     }
@@ -963,7 +1008,7 @@ public final class WhiteboardView extends View {
         }
         if (didErase) {
             notifyUndoRedo();
-            if (strokeCount >= 0) notifyStrokeCommitted(strokeCount);
+            if (strokeCount >= 0) notifyStrokeCommitted(strokeCount, false);
         }
     }
 
@@ -1044,13 +1089,18 @@ public final class WhiteboardView extends View {
         }
     }
 
-    private void notifyStrokeCommitted(int totalUserStrokes) {
+    private void notifyStrokeCommitted(int totalUserStrokes, boolean reachedChunkBoundary) {
         if (changeListener != null) {
-            changeListener.onStrokeCommitted(totalUserStrokes);
+            changeListener.onStrokeCommitted(totalUserStrokes, reachedChunkBoundary);
         }
     }
 
     public void releaseBitmap() {
+        synchronized (strokeLock) {
+            if (currentSlide != null) {
+                currentSlide.clearCachedPaths();
+            }
+        }
         if (backingBitmap != null && !backingBitmap.isRecycled()) {
             backingBitmap.recycle();
             backingBitmap = null;

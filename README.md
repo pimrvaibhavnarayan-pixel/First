@@ -1,15 +1,15 @@
-# SensesLiteBoard — Milestone 1.2
+# LiteBoard_Final_1 (`LiteBoard.apk`)
 
-Ultra-lightweight, crash-hardened native Android whiteboard (`com.classroom.liteboard`) for the **Senses 75IP1000** interactive panel (**Android 8.0.0 / API 26**, ARM64, ~512 MB free RAM).
+Generic, ultra-low-RAM, crash-hardened native Android classroom whiteboard (`com.classroom.liteboard`) engineered for Senses `75IP1000` and low-RAM Android 8.0+ (API 26+) smart boards.
 
-## Milestone 1.2 Highlights
+## Final Build Highlights
 
-1. **Ink-Only Square Area Eraser & Palm Erasing**: Vector segment clipping erases only ink strokes—never background color or grid lines. Visible thin transparent square outline follows the finger/stylus across 3 sizes (**Small**, **Medium/Default**, **Large**). Palm/hand contact erases ink in any tool/mode while prioritizing 3 small fingers in 3-finger writing mode.
-2. **Pen Thicknesses & Low-RAM Preference Memory**: 7 Thin Pen levels (`1.8` to `18.0`, with `3.0` as level 2) and 4 Thick Pen levels (`16.0` to `52.0`), persisted immediately in `<1 KB` `SharedPreferences`.
-3. **1-Finger vs. 3-Finger Writing Toggle**: 1-finger mode supports writing, standard pinch-to-zoom (spread = zoom in, pinch = zoom out), and two-finger panning in all directions; 3-finger mode tracks up to 3 independent simultaneous strokes by `pointerId` with pinch/pan disabled.
-4. **PIN `1422` Teacher Export Settings & Editable Timetable**: Hides export, schedule, log, and Drive options from the normal UI. Inside **Menu → Export settings (PIN 1422)**, teachers can trigger manual export, **edit Mon–Fri IST period times** without rebuilding the app, configure the Google Drive bridge, and retry queued uploads. Daily `.txt` logs write to `/sdcard/SensesNotes/Logs/YYYY-MM-DD_log.txt`.
-5. **Dynamic Period-Folder Saving & Non-Destructive Trash**: Fixed folders `/sdcard/SensesNotes/Periods/Period1`..`Period5` + `OtherTeacherJunk`. New slides auto-save after `>15` strokes every 4.5 minutes (replacing timestamped `.slb`) and on `+` or manual floppy-disk tap (which restarts the 4.5-min timer). Editing earlier slides overwrites in place per stroke without changing filename/timestamp. Trash saves `deleted_<timestamp>_<slideId>.slb` (included in period PDF export) without creating empty files.
+1. **Static Full-Screen Grid Lines & Clean Zoom-Out**: Background grid lines remain completely static across the full viewport during zoom-in, zoom-out, and directional panning. Zoomed/panned ink renders as crisp frustum-culled cached vector paths (eliminating the zoom-out top-left box artifact).
+2. **Generic Mon–Fri IST Timetable & Subject Folders**: Preloaded with the generic Mon–Fri timetable (`Subject 1`..`Subject 7` folders under `/sdcard/SensesNotes/Subjects/`, `NO SAVES` break window, and conflict-corrected `12:10–13:00` / `13:00–13:30`). Teachers can rename periods, adjust times, toggle `NO SAVES`, or append extra periods with **`+`** inside PIN `1422` **Export settings**.
+3. **7-Stroke Chunking & Active-Period Routing**: Every 7th stroke checkpoints against the live IST clock and routes only to the currently running period (never back into an already-ended period during its 15-minute cool-down). Pressing **Undo** resets the chunk counter back to 1.
+4. **Silent, Alarm-Free 15-Minute Post-Period Export & Drive Upload**: Zero `AlarmManager` alarms and zero annoying export popups. A single low-priority daemon ticker checks every 60 seconds while the app is running, bundles finished periods 15 minutes after `periodEnd` into `/sdcard/SensesNotes/FinalPDFs/<period>_<pdfCreationTimestamp>.pdf`, includes `deleted_*.slb` snapshots and `otherTeacherJunk` PDFs (uploaded on Mon–Fri working days as soon as the app runs), and prevents duplicate uploads via SHA-256 + SQLite tracking.
+5. **Deep Low-RAM & Crash Hardening**: Streaming ~32 KB RAM Google Drive uploader (replacing multi-megabyte Base64 heap spikes), `RGB_565` bitmap OOM step-down fallback, lazy `Path` caching with `onTrimMemory` cleanup, pointer-index bounds guards, atomic `.tmp` -> rename writes, and daily `.txt` operational logs in `/sdcard/SensesNotes/Logs/`.
 
 ## Build via GitHub Actions
 
-Push `SensesLiteBoard/` contents to `main` and download **`SensesLiteBoard-Milestone1.2-APK`** (`SensesLiteBoard-v1.2.0-m1.2-signed.apk`) from **Actions**.
+Push `LiteBoard_Final_1/` contents to `main`, run **Build Signed LiteBoard_Final_1 APK**, and download **`LiteBoard.apk`** from the **`LiteBoard_Final_1`** artifact.

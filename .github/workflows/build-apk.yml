@@ -1,4 +1,4 @@
-name: Build Signed SensesLiteBoard APK
+name: Build Signed LiteBoard_Final_1 APK
 
 on:
   push:
@@ -44,7 +44,16 @@ jobs:
             echo "RELEASE_KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
           else
             echo "No KEYSTORE_BASE64 secret found. Generating a valid v1+v2 test keystore."
-            keytool -genkeypair -v               -keystore "$GITHUB_WORKSPACE/release.keystore"               -storetype PKCS12               -keyalg RSA               -keysize 2048               -validity 10000               -alias liteboard               -storepass liteboard123               -keypass liteboard123               -dname "CN=SensesLiteBoard, OU=Classroom, O=Teacher, L=Bhopal, ST=MP, C=IN"
+            keytool -genkeypair -v \
+              -keystore "$GITHUB_WORKSPACE/release.keystore" \
+              -storetype PKCS12 \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -alias liteboard \
+              -storepass liteboard123 \
+              -keypass liteboard123 \
+              -dname "CN=LiteBoard, OU=Classroom, O=Teacher, L=Bhopal, ST=MP, C=IN"
             echo "RELEASE_STORE_FILE=$GITHUB_WORKSPACE/release.keystore" >> "$GITHUB_ENV"
             echo "RELEASE_STORE_PASSWORD=liteboard123" >> "$GITHUB_ENV"
             echo "RELEASE_KEY_ALIAS=liteboard" >> "$GITHUB_ENV"
@@ -62,14 +71,14 @@ jobs:
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)"
           "$APKSIGNER" verify --verbose --print-certs "$APK_PATH"
           mkdir -p dist
-          cp "$APK_PATH" dist/SensesLiteBoard-v1.2.0-m1.2-signed.apk
-          sha256sum dist/SensesLiteBoard-v1.2.0-m1.2-signed.apk > dist/SensesLiteBoard-v1.2.0-m1.2-signed.apk.sha256
+          cp "$APK_PATH" dist/LiteBoard.apk
+          sha256sum dist/LiteBoard.apk > dist/LiteBoard.apk.sha256
 
       - name: Upload signed APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SensesLiteBoard-Milestone1.2-APK
+          name: LiteBoard_Final_1
           path: |
-            dist/SensesLiteBoard-v1.2.0-m1.2-signed.apk
-            dist/SensesLiteBoard-v1.2.0-m1.2-signed.apk.sha256
+            dist/LiteBoard.apk
+            dist/LiteBoard.apk.sha256
           retention-days: 30

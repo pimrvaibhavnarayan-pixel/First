@@ -14,19 +14,19 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
 
 /**
- * Writes compact daily operational .txt logs to /sdcard/SensesNotes/Logs/YYYY-MM-DD_log.txt
- * (accessible via the board's password-protected File Manager, never shown in normal UI).
- * Automatically rotates out log files older than 14 days to protect storage.
+ * Compact daily operational .txt logs written to /sdcard/SensesNotes/Logs/YYYY-MM-DD_log.txt.
+ * Never shown in student-accessible UI; rotates out logs older than 14 days.
  */
 public final class DailyFileLogger {
     private static final TimeZone IST = TimeZone.getTimeZone("Asia/Kolkata");
     private static final long RETENTION_MS = 14L * 24L * 3600_000L;
-    private static final long MAX_DAILY_LOG_BYTES = 256L * 1024L; // 256 KB cap per day
+    private static final long MAX_DAILY_LOG_BYTES = 256L * 1024L;
 
     private static final ExecutorService LOG_EXEC = Executors.newSingleThreadExecutor(new ThreadFactory() {
         @Override
         public Thread newThread(Runnable r) {
             Thread t = new Thread(r, "LiteBoard-DailyLog");
+            t.setDaemon(true);
             t.setPriority(Thread.MIN_PRIORITY);
             return t;
         }

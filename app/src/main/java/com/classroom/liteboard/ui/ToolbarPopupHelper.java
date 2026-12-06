@@ -14,13 +14,6 @@ import android.widget.TextView;
 import com.classroom.liteboard.R;
 import com.classroom.liteboard.util.AppPrefs;
 
-/**
- * Programmatic S-write-style dark popups for Milestone 1.2:
- * - Background swatches + Grid toggle
- * - Thin Pen (7 compact levels) & Thick Pen (4 compact levels) with 9-color palette
- * - Eraser popup: Stroke vs. Area mode + 3 selectable Area-Eraser sizes (Small / Medium / Large)
- * - Student-safe 3-line Menu: ONLY "Export settings" (PIN 1422) and "Quit safely"
- */
 public final class ToolbarPopupHelper {
     public static final int[] BG_COLORS = {
             0xFF006B5B, 0xFF6B6D9A, 0xFFA8A07A, 0xFF89A894,
@@ -160,7 +153,6 @@ public final class ToolbarPopupHelper {
                 sizeLabel.setText((isThick[0] ? "Thick size (" : "Thin size (") + (curIdx + 1) + "/" + widths.length + ")");
 
                 for (int i = 0; i < widths.length; i++) {
-                    final int idx = i;
                     final float wVal = widths[i];
                     boolean selected = (i == curIdx);
 
@@ -178,7 +170,6 @@ public final class ToolbarPopupHelper {
                         cell.setBackground(ring);
                     }
 
-                    // Visual dot proportional to level index (6dp .. 22dp)
                     int dotDp = isThick[0]
                             ? (12 + i * 4)
                             : (5 + i * 2 + (i >= 4 ? 2 : 0));
@@ -293,7 +284,6 @@ public final class ToolbarPopupHelper {
         tabs.addView(bArea, new LinearLayout.LayoutParams(125 * dp, 40 * dp));
         root.addView(tabs);
 
-        // 3 selectable Area-Eraser sizes: Small, Medium (Default), Large
         final LinearLayout sizesRow = new LinearLayout(act);
         sizesRow.setOrientation(LinearLayout.HORIZONTAL);
         sizesRow.setGravity(Gravity.CENTER);
@@ -320,7 +310,6 @@ public final class ToolbarPopupHelper {
                 @Override
                 public void onClick(View v) {
                     size[0] = AppPrefs.AREA_ERASER_SIZES[idx];
-                    // Selecting an area size switches smoothly to Area mode if desired
                     strokeMode[0] = false;
                     styleTabButton(bStroke, false);
                     styleTabButton(bArea, true);
@@ -356,9 +345,6 @@ public final class ToolbarPopupHelper {
         return showAbove(act, root, anchor, dp);
     }
 
-    /**
-     * Student-safe 3-line menu: only "Export settings" (PIN 1422 protected) and "Quit safely".
-     */
     public static PopupWindow showMenuPopup(final Activity act, View anchor, final OnMenuAction actions) {
         if (act.isFinishing() || act.isDestroyed()) return null;
         final int dp = Math.max(1, (int) act.getResources().getDisplayMetrics().density);

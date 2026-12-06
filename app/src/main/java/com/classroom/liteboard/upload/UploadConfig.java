@@ -2,14 +2,10 @@ package com.classroom.liteboard.upload;
 
 import android.content.Context;
 
-/**
- * Stores optional user-configured Apps Script upload bridge settings in private prefs.
- */
 public final class UploadConfig {
     private static final String PREFS = "liteboard_upload_prefs";
     private static final String KEY_WEBHOOK_URL = "apps_script_url";
     private static final String KEY_BRIDGE_TOKEN = "apps_script_token";
-    private static final String KEY_LAST_SLOT_MS = "last_scheduled_slot_ms";
 
     private UploadConfig() {}
 
@@ -32,18 +28,6 @@ public final class UploadConfig {
                 .edit()
                 .putString(KEY_WEBHOOK_URL, url == null ? "" : url.trim())
                 .putString(KEY_BRIDGE_TOKEN, token == null ? "" : token.trim())
-                .apply();
-    }
-
-    public static long getLastProcessedSlotMs(Context ctx) {
-        return ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .getLong(KEY_LAST_SLOT_MS, 0L);
-    }
-
-    public static void setLastProcessedSlotMs(Context ctx, long slotMs) {
-        ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .edit()
-                .putLong(KEY_LAST_SLOT_MS, slotMs)
                 .apply();
     }
 }

@@ -3,6 +3,7 @@ package com.classroom.liteboard.util;
 import android.content.Context;
 import com.classroom.liteboard.export.ExportCoordinator;
 import com.classroom.liteboard.model.SlideData;
+import com.classroom.liteboard.schedule.PeriodSchedule;
 import com.classroom.liteboard.storage.SlideRepository;
 import java.io.File;
 import java.io.FileWriter;
@@ -13,8 +14,8 @@ import java.util.Locale;
 import java.util.TimeZone;
 
 /**
- * Last-resort crash handler: saves the active slide atomically into its period folder
- * and writes a diagnostic stack trace to /sdcard/SensesNotes/Logs/crash_log.txt.
+ * Last-resort uncaught exception handler: atomically saves active slide into the currently
+ * running period's subject folder (if not NO SAVES) and records stack trace to crash_log.txt.
  */
 public final class CrashGuard {
     private static volatile boolean installed = false;
@@ -33,7 +34,10 @@ public final class CrashGuard {
                 try {
                     SlideData live = ExportCoordinator.safeSnapshotLiveSlide();
                     if (live != null && live.hasVisibleInk()) {
-                        SlideRepository.getInstance(appCtx).saveSlideBlocking(live, true);
+                        long now = System.currentTimeMillis();
+                        if (live.isFinalized || !PeriodSchedule.isNoSaveNow(appCtx, now)) {
+                            SlideRepository.getInstance(appCtx).saveSlideBlocking(live, !live.isFinalized);
+                        }
                     }
                 } catch (Throwable ignored) {
                 }

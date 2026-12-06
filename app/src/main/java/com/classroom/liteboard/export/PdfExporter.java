@@ -8,6 +8,7 @@ import android.graphics.pdf.PdfDocument;
 import android.os.Environment;
 import com.classroom.liteboard.model.SlideData;
 import com.classroom.liteboard.model.Stroke;
+import com.classroom.liteboard.schedule.PeriodSchedule;
 import com.classroom.liteboard.storage.SlideRepository;
 import java.io.File;
 import java.io.FileInputStream;
@@ -19,8 +20,10 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Streams one saved vector .slb slide at a time from a Period folder into Android's PdfDocument.
- * Includes deleted_*.slb recovery snapshots so mistakenly cleared notes are still exported in the PDF.
+ * Streams one saved vector .slb slide at a time into Android's PdfDocument.
+ * - Unified PDF output path: /sdcard/SensesNotes/FinalPDFs/ (no PDF storage in parent/subject folders).
+ * - Filename format: <period>_<timestamp>.pdf where <timestamp> is the PDF creation timestamp.
+ * - Includes deleted_*.slb recovery snapshots so deleted notes are never skipped.
  */
 public final class PdfExporter {
     public static final float VIRTUAL_W = 1920f;
@@ -43,16 +46,16 @@ public final class PdfExporter {
         }
     }
 
-    public static File resolveOutboxDir(Context context) {
-        File publicOutbox = new File(Environment.getExternalStorageDirectory(), "SensesNotes/Outbox");
-        if (canWriteDirectory(publicOutbox)) {
-            return publicOutbox;
+    public static File resolveFinalPdfsDir(Context context) {
+        File publicDir = new File(Environment.getExternalStorageDirectory(), "SensesNotes/FinalPDFs");
+        if (canWriteDirectory(publicDir)) {
+            return publicDir;
         }
-        File appOutbox = new File(context.getExternalFilesDir(null), "SensesNotes/Outbox");
-        if (!appOutbox.exists()) {
-            appOutbox.mkdirs();
+        File appDir = new File(context.getExternalFilesDir(null), "SensesNotes/FinalPDFs");
+        if (!appDir.exists()) {
+            appDir.mkdirs();
         }
-        return appOutbox;
+        return appDir;
     }
 
     private static boolean canWriteDirectory(File dir) {
@@ -70,8 +73,8 @@ public final class PdfExporter {
     }
 
     public static ExportResult exportSlideFiles(Context context, SlideRepository repo,
-                                                List<File> slideFiles, String periodFolder,
-                                                String istDateYmd, String fileTag) throws IOException {
+                                                List<File> slideFiles, String subjectFolder,
+                                                String periodPrefix) throws IOException {
         if (slideFiles == null || slideFiles.isEmpty()) {
             return null;
         }
@@ -92,7 +95,7 @@ public final class PdfExporter {
         try {
             for (int i = 0; i < slideFiles.size(); i++) {
                 File f = slideFiles.get(i);
-                SlideData slide = repo.readSlideFile(f, f.getName(), periodFolder, f.getName(), true);
+                SlideData slide = repo.readSlideFile(f, f.getName(), subjectFolder, f.getName(), true);
                 if (slide == null || !slide.hasVisibleInk()) {
                     continue;
                 }
@@ -136,18 +139,18 @@ public final class PdfExporter {
                 return null;
             }
 
-            File outbox = resolveOutboxDir(context);
-            String safeDate = istDateYmd.replaceAll("[^0-9-]", "");
-            String safeTag = fileTag.replaceAll("[^A-Za-z0-9_-]", "");
-            String baseName = safeDate + "_" + safeTag;
-            File outFile = new File(outbox, baseName + ".pdf");
+            File finalDir = resolveFinalPdfsDir(context);
+            String safePeriod = PeriodSchedule.sanitizeFileTag(periodPrefix);
+            String pdfCreatedTs = PeriodSchedule.formatPdfCreationTimestamp(System.currentTimeMillis());
+            String baseName = safePeriod + "_" + pdfCreatedTs;
+            File outFile = new File(finalDir, baseName + ".pdf");
             int suffix = 2;
             while (outFile.exists()) {
-                outFile = new File(outbox, baseName + "_" + suffix + ".pdf");
+                outFile = new File(finalDir, baseName + "_" + suffix + ".pdf");
                 suffix++;
             }
 
-            File tmpFile = new File(outbox, outFile.getName() + ".tmp");
+            File tmpFile = new File(finalDir, outFile.getName() + ".tmp");
             try (FileOutputStream fos = new FileOutputStream(tmpFile)) {
                 doc.writeTo(fos);
                 fos.flush();

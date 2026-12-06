@@ -6,10 +6,11 @@ import java.util.Arrays;
 import java.util.List;
 
 /**
- * Compact primitive-array vector stroke.
- * - Coordinates live in a fixed 1920x1080 virtual canvas space.
- * - Provides fast vector segment splitting against an axis-aligned square/rect so Area Eraser
- *   and Palm Eraser remove ONLY ink and NEVER erase background color or grid lines.
+ * Compact primitive-array vector stroke in 1920x1080 virtual space.
+ * - Lazily caches a Path for smooth 60fps pinch-zoom and panning without per-frame allocations;
+ *   cache can be cleared instantly under memory pressure.
+ * - Uses fast Liang-Barsky vector segment clipping for ink-only Square Area & Palm erasing
+ *   so background color and static grid lines are NEVER erased.
  */
 public final class Stroke {
     public static final int TYPE_THIN_PEN = 0;
@@ -29,6 +30,8 @@ public final class Stroke {
     public float minY = Float.MAX_VALUE;
     public float maxX = -Float.MAX_VALUE;
     public float maxY = -Float.MAX_VALUE;
+
+    private transient Path cachedPath;
 
     public Stroke(int color, float width, int type, int initialCapacity) {
         this.color = color;
@@ -59,6 +62,7 @@ public final class Stroke {
         ys[count] = y;
         count++;
         updateBounds(x, y);
+        cachedPath = null;
         return true;
     }
 
@@ -70,6 +74,7 @@ public final class Stroke {
         ys[count] = y;
         count++;
         updateBounds(x, y);
+        cachedPath = null;
     }
 
     private void ensureCapacity() {
@@ -102,9 +107,19 @@ public final class Stroke {
         return copy;
     }
 
-    /**
-     * Circle hit test used by the Stroke Eraser.
-     */
+    public Path getOrBuildCachedPath() {
+        if (cachedPath == null) {
+            Path p = new Path();
+            buildPath(p);
+            cachedPath = p;
+        }
+        return cachedPath;
+    }
+
+    public void clearCachedPath() {
+        cachedPath = null;
+    }
+
     public boolean hitTest(float px, float py, float radius) {
         if (count == 0) return false;
         float pad = radius + width * 0.5f;
@@ -125,25 +140,16 @@ public final class Stroke {
         return false;
     }
 
-    /**
-     * Quick AABB intersection check against an eraser rectangle.
-     */
     public boolean intersectsRect(float left, float top, float right, float bottom) {
         if (count == 0) return false;
         float halfW = width * 0.5f;
         return !(maxX + halfW < left || minX - halfW > right || maxY + halfW < top || minY - halfW > bottom);
     }
 
-    /**
-     * Clips out any portion of this stroke inside [left, top, right, bottom].
-     * Returns null if this stroke was untouched, or a (possibly empty) list of surviving sub-strokes.
-     * Guarantees ink-only erasing without touching background color or grid lines.
-     */
     public List<Stroke> eraseInsideRect(float left, float top, float right, float bottom) {
         if (!intersectsRect(left, top, right, bottom)) {
             return null;
         }
-
         if (count == 1) {
             if (pointInRect(xs[0], ys[0], left, top, right, bottom)) {
                 return new ArrayList<>(0);
@@ -163,19 +169,16 @@ public final class Stroke {
             float y1 = ys[i];
 
             if (!clipSegmentLiangBarsky(x0, y0, x1, y1, left, top, right, bottom, tRange)) {
-                // Entire segment is outside the eraser square -> keep intact
                 if (activePiece == null) {
                     activePiece = new Stroke(color, width, type, 16);
                     activePiece.forceAddPoint(x0, y0);
                 }
                 activePiece.forceAddPoint(x1, y1);
             } else {
-                // Segment intersects or lies inside the eraser square
                 modified = true;
                 float t0 = tRange[0];
                 float t1 = tRange[1];
 
-                // Keep leading portion before entering square [0 .. t0]
                 if (t0 > 0.001f) {
                     float ix0 = x0 + t0 * (x1 - x0);
                     float iy0 = y0 + t0 * (y1 - y0);
@@ -191,7 +194,6 @@ public final class Stroke {
                     activePiece = null;
                 }
 
-                // Keep trailing portion after exiting square [t1 .. 1]
                 if (t1 < 0.999f) {
                     float ix1 = x0 + t1 * (x1 - x0);
                     float iy1 = y0 + t1 * (y1 - y0);
@@ -215,10 +217,6 @@ public final class Stroke {
         return x >= l && x <= r && y >= t && y <= b;
     }
 
-    /**
-     * Liang-Barsky segment-vs-AABB intersection.
-     * If intersecting, writes entry/exit parameter range [t0, t1] in [0, 1] into outT and returns true.
-     */
     private static boolean clipSegmentLiangBarsky(float x0, float y0, float x1, float y1,
                                                   float left, float top, float right, float bottom,
                                                   float[] outT) {

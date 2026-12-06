@@ -20,12 +20,12 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.PopupWindow;
-import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import com.classroom.liteboard.export.ExportCoordinator;
@@ -41,22 +41,22 @@ import com.classroom.liteboard.upload.UploadQueueManager;
 import com.classroom.liteboard.util.AppPrefs;
 import com.classroom.liteboard.util.CrashGuard;
 import com.classroom.liteboard.util.DailyFileLogger;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
- * SensesLiteBoard Milestone 1.2
+ * LiteBoard_Final_1 (LiteBoard.apk)
  *
- * Highlights:
- * - Ink-only Square Area Eraser (visible thin transparent square outline, 3 sizes) + Stroke Eraser.
- * - 7-level Thin Pen + 4-level Thick Pen with instant SharedPreferences memory (<1 KB).
- * - 1-Finger (write + pinch-zoom + 2-finger pan) vs. 3-Finger simultaneous writing toggle.
- * - Conservative Palm/Hand Erasing across all modes (ink-only).
- * - Manual Save Floppy-Disk button (instant .slb save with timestamp + restarts 4.5-min timer).
- * - Dynamic Period-Folder saving (>15 strokes -> 4.5-min periodic save; '+' final save;
- *   editing earlier slide -> per-stroke overwrite keeping original filename/timestamp).
- * - Non-destructive Trash button: saves deleted_<timestamp>_<slideId>.slb (included in PDF).
- * - PIN 1422 protected Teacher Export Settings (manual export, editable Mon-Fri IST timetable,
- *   Drive bridge setup, manual upload retry) + daily .txt logs in protected File Manager path.
+ * Generic classroom-ready release for Senses 75IP1000 & low-RAM Android 8.0+ boards:
+ * - Static full-screen grid lines (never shift or shrink on zoom-in, zoom-out, or pan).
+ * - Generic Mon-Fri IST timetable with Subject 1..Subject 7 folders, NO SAVES breaks,
+ *   customizable period names/times, and '+' to add extra periods inside PIN 1422 settings.
+ * - 7-stroke chunking (every 7th stroke checks active period/slot & checkpoints; Undo resets chunk to 1).
+ * - Silent, alarm-free background PDF bundling & Drive upload 15 min after each period ends
+ *   into /sdcard/SensesNotes/FinalPDFs/<period>_<pdfCreationTimestamp>.pdf (zero export popups).
+ * - Includes deleted_*.slb snapshots and otherTeacherJunk PDFs in Drive uploads (uploaded on next
+ *   Mon-Fri working day as soon as app runs; strict SHA-256 deduplication prevents double uploads).
+ * - Streaming ~32 KB RAM Drive uploader + deep low-RAM / ANR / OOM crash hardening.
  */
 public final class MainActivity extends Activity implements ExportCoordinator.ActiveSlideProvider {
     private static final int REQ_STORAGE = 1001;
@@ -111,11 +111,8 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
         loadOrCreateSession();
 
         ExportCoordinator.setActiveSlideProvider(this);
-        PeriodSchedule.scheduleNextAlarm(this);
-        PeriodSchedule.catchUpMissedSlotIfNeeded(this);
+        ExportCoordinator.startSilentBackgroundMonitor(this);
         registerNetworkRetryCallback();
-        // Resume any pending uploads that survived a full app kill
-        UploadQueueManager.tryUploadPendingAsync(this);
     }
 
     @Override
@@ -123,9 +120,7 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
         super.onResume();
         enterImmersiveMode();
         ExportCoordinator.setActiveSlideProvider(this);
-        PeriodSchedule.scheduleNextAlarm(this);
-        ExportCoordinator.sweepJunkAsync(this);
-        UploadQueueManager.tryUploadPendingAsync(this);
+        ExportCoordinator.startSilentBackgroundMonitor(this);
     }
 
     @Override
@@ -165,7 +160,8 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
         dismissActiveDialog();
         SlideData snap = boardView != null ? boardView.snapshotCurrentSlide() : null;
         if (snap != null && snap.hasVisibleInk()) {
-            slideRepo.saveSlideBlocking(snap, !snap.isFinalized);
+            slideRepo.saveSlideAsync(snap, !snap.isFinalized);
+            slideRepo.flushPendingIoBlocking(1500L);
         }
         if (boardView != null) {
             boardView.releaseBitmap();
@@ -214,8 +210,8 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
             }
 
             @Override
-            public void onStrokeCommitted(final int totalUserStrokesOnSlide) {
-                handlePostStrokeSaveRules(totalUserStrokesOnSlide);
+            public void onStrokeCommitted(final int totalUserStrokesOnSlide, final boolean reachedChunkBoundary) {
+                handlePostStrokeSaveRules(totalUserStrokesOnSlide, reachedChunkBoundary);
             }
         });
         root.addView(boardView, new FrameLayout.LayoutParams(
@@ -334,13 +330,17 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
             }
         });
 
-        // Real Manual Save Floppy-Disk button: saves .slb instantly with timestamp & restarts 4.5-min timer
+        // Manual Save Floppy-Disk button: saves .slb instantly with timestamp & restarts 4.5-min timer
         btnSaveFloppy.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 SlideData snap = boardView.snapshotCurrentSlide();
                 if (snap == null || !snap.hasVisibleInk()) {
                     Toast.makeText(MainActivity.this, "Nothing to save on blank slide", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (!snap.isFinalized && PeriodSchedule.isNoSaveNow(MainActivity.this, System.currentTimeMillis())) {
+                    Toast.makeText(MainActivity.this, "NO SAVES break active", Toast.LENGTH_SHORT).show();
                     return;
                 }
                 boolean replaceTs = !snap.isFinalized;
@@ -363,7 +363,6 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
                             public void onSelected(int color, boolean gridEnabled) {
                                 boardView.setBackgroundColorAndGrid(color, gridEnabled);
                                 AppPrefs.saveGridEnabled(MainActivity.this, gridEnabled);
-                                // If editing an already-finalized slide, persist background change in place
                                 SlideData cur = boardView.snapshotCurrentSlide();
                                 if (cur != null && cur.isFinalized && cur.hasVisibleInk()) {
                                     slideRepo.saveSlideAsync(cur, false);
@@ -427,7 +426,6 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
             }
         });
 
-        // 1-Finger (Zoom/Pan) <-> 3-Finger Simultaneous Writing toggle
         btnHandMode.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -441,7 +439,6 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
             }
         });
 
-        // Long-press hand mode resets zoom/pan cleanly to 1.0x
         btnHandMode.setOnLongClickListener(new View.OnLongClickListener() {
             @Override
             public boolean onLongClick(View v) {
@@ -459,17 +456,16 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
             @Override public void onClick(View v) { boardView.redo(); }
         });
 
-        // Careful Trash button: preserves non-empty slide as deleted_<timestamp>_<slideId>.slb
         btnClear.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 SlideData snap = boardView.snapshotCurrentSlide();
                 if (snap == null || !snap.hasVisibleInk()) {
-                    return; // Never create an empty deleted file
+                    return;
                 }
                 showSafeDialog(new AlertDialog.Builder(MainActivity.this)
                         .setTitle("Clear this slide?")
-                        .setMessage("Canvas will clear (Undo still works). Your current notes remain safely backed up in the period folder.")
+                        .setMessage("Canvas will clear (Undo still works). Your notes stay backed up and included in the period PDF.")
                         .setPositiveButton("Clear", new DialogInterface.OnClickListener() {
                             @Override
                             public void onClick(DialogInterface d, int w) {
@@ -485,7 +481,6 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
             }
         });
 
-        // Core '+' workflow: finalizes previous slide with final timestamp (even if <15 strokes) & opens fresh slide
         btnAddSlide.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -513,29 +508,40 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
     }
 
     /**
-     * Enforces Section 8.2 & 8.3 dynamic saving rules:
-     * - New slide: once >15 strokes are crossed, runs periodic save every 4.5 minutes replacing timestamped file.
-     * - Earlier (finalized) slide: saves asynchronously after every stroke, keeping original filename & timestamp.
+     * Enforces 7-stroke chunking + >15 stroke 4.5-min periodic save + earlier-slide per-stroke save:
+     * - Earlier finalized slide: non-blocking per-stroke overwrite retaining original filename/timestamp.
+     * - New slide:
+     *     - Every 7th stroke (reachedChunkBoundary): checks current clock/active period & checkpoints save
+     *       into currently running period's Subject folder (never into an ended period; skips NO SAVES).
+     *     - Once >15 strokes are crossed: starts the 4.5-minute periodic save timer.
      */
-    private void handlePostStrokeSaveRules(int totalUserStrokesOnSlide) {
+    private void handlePostStrokeSaveRules(int totalUserStrokesOnSlide, boolean reachedChunkBoundary) {
         SlideData cur = boardView.getCurrentSlide();
         if (cur == null) return;
 
         if (cur.isFinalized) {
-            // Rule 8.3: Editing an earlier slide -> per-stroke non-blocking overwrite, no rename
             SlideData snap = boardView.snapshotCurrentSlide();
             if (snap != null && snap.hasVisibleInk()) {
                 slideRepo.saveSlideAsync(snap, false);
             }
-        } else {
-            // Rule 8.2: New slide -> start 4.5-min periodic save once >15 strokes crossed
-            if (totalUserStrokesOnSlide > PERIODIC_STROKE_THRESHOLD && !periodicTimerActive) {
+            return;
+        }
+
+        if (reachedChunkBoundary) {
+            SlideData snap = boardView.snapshotCurrentSlide();
+            if (snap != null && snap.hasVisibleInk()) {
+                slideRepo.saveSlideAsync(snap, true);
+            }
+        }
+
+        if (totalUserStrokesOnSlide > PERIODIC_STROKE_THRESHOLD && !periodicTimerActive) {
+            if (!reachedChunkBoundary) {
                 SlideData snap = boardView.snapshotCurrentSlide();
                 if (snap != null && snap.hasVisibleInk()) {
                     slideRepo.saveSlideAsync(snap, true);
                 }
-                startPeriodicTimer();
             }
+            startPeriodicTimer();
         }
     }
 
@@ -604,7 +610,6 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
     private void advanceToFreshSlide() {
         stopPeriodicTimer();
         SlideData prevSnap = boardView.snapshotCurrentSlide();
-        // Rule 2: Carry the teacher's selected background color to all future '+' slides
         int bg = prevSnap != null ? prevSnap.backgroundColor : SlideData.DEFAULT_BG_COLOR;
         boolean grid = prevSnap != null ? prevSnap.gridEnabled : AppPrefs.isGridEnabled(this);
 
@@ -696,18 +701,18 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
     private void showTeacherExportHub() {
         int pending = ExportLogDb.getInstance(this).countPending();
         String net = UploadQueueManager.isOnline(this) ? "Online" : "Offline";
-        PeriodSchedule.NextSlot next = PeriodSchedule.computeNextSlot(this, System.currentTimeMillis());
+        String activeDesc = PeriodSchedule.describeCurrentAndNext(this, System.currentTimeMillis());
 
         final String[] options = {
                 "Export PDF now",
-                "Edit Mon–Fri IST period times",
+                "Edit Mon–Fri IST timetable (+ Add / Rename periods)",
                 "Google Drive bridge setup",
                 "Retry pending uploads (" + pending + " queued, " + net + ")",
                 "Storage & daily .txt log paths"
         };
 
         showSafeDialog(new AlertDialog.Builder(this)
-                .setTitle("Teacher Export Settings — Next: " + next.label)
+                .setTitle("Teacher Settings — " + activeDesc)
                 .setItems(options, new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface d, int which) {
@@ -716,14 +721,14 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
                                 triggerManualExport();
                                 break;
                             case 1:
-                                showPeriodTimetableEditor();
+                                showChooseDayForTimetableEditor();
                                 break;
                             case 2:
                                 showUploadBridgeDialog();
                                 break;
                             case 3:
-                                ExportLogDb.getInstance(MainActivity.this).resetFailedToPending();
-                                UploadQueueManager.tryUploadPendingAsync(MainActivity.this);
+                                ExportLogDb.getInstance(MainActivity.this).promoteLocalAndFailedToPending();
+                                ExportCoordinator.triggerSilentCheckNow(MainActivity.this);
                                 Toast.makeText(MainActivity.this, "Upload queue triggered", Toast.LENGTH_SHORT).show();
                                 break;
                             case 4:
@@ -735,88 +740,190 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
                 .setNegativeButton("Close", null));
     }
 
-    private void showPeriodTimetableEditor() {
-        int dp = Math.max(1, (int) getResources().getDisplayMetrics().density);
-        int[] currentMins = AppPrefs.getPeriodMinutes(this);
-
-        ScrollView sv = new ScrollView(this);
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(18 * dp, 12 * dp, 18 * dp, 8 * dp);
-
-        TextView hint = new TextView(this);
-        hint.setText("Set Mon–Fri IST end times in 24-hour HH:MM format (strictly increasing). "
-                + "Slides after Period 5 auto-save to otherTeacherJunk.");
-        hint.setTextSize(12f);
-        box.addView(hint);
-
-        final EditText[] inputs = new EditText[5];
-        for (int i = 0; i < 5; i++) {
-            TextView lbl = new TextView(this);
-            lbl.setText("Period " + (i + 1) + " end time (currently " + PeriodSchedule.formatMinutes12h(currentMins[i]) + "):");
-            lbl.setTextSize(13f);
-            lbl.setPadding(0, 8 * dp, 0, 2 * dp);
-            box.addView(lbl);
-
-            EditText et = new EditText(this);
-            et.setHint("HH:MM (e.g. 10:35)");
-            et.setInputType(InputType.TYPE_CLASS_DATETIME | InputType.TYPE_DATETIME_VARIATION_TIME);
-            et.setText(PeriodSchedule.formatMinutes24h(currentMins[i]));
-            box.addView(et);
-            inputs[i] = et;
-        }
-        sv.addView(box);
-
+    // ---------------------------------------------------------
+    // Generic Mon-Fri Timetable Editor (Rename, Edit Times, + Add Period, Reset)
+    // ---------------------------------------------------------
+    private void showChooseDayForTimetableEditor() {
+        final String[] days = {"Monday (MON)", "Tuesday (TUE)", "Wednesday (WED)", "Thursday (THU)", "Friday (FRI)"};
         showSafeDialog(new AlertDialog.Builder(this)
-                .setTitle("Edit Mon–Fri IST Timetable")
-                .setView(sv)
-                .setPositiveButton("Save", new DialogInterface.OnClickListener() {
+                .setTitle("Select Weekday to Edit (IST)")
+                .setItems(days, new DialogInterface.OnClickListener() {
                     @Override
-                    public void onClick(DialogInterface d, int w) {
-                        int[] parsed = new int[5];
-                        for (int i = 0; i < 5; i++) {
-                            int m = PeriodSchedule.parseHHMM(inputs[i].getText().toString());
-                            if (m < 60 || m > 23 * 60 + 30) {
-                                Toast.makeText(MainActivity.this, "Invalid time in Period " + (i + 1) + " (use HH:MM)", Toast.LENGTH_LONG).show();
-                                return;
-                            }
-                            if (i > 0 && m <= parsed[i - 1]) {
-                                Toast.makeText(MainActivity.this, "Period " + (i + 1) + " must be later than Period " + i, Toast.LENGTH_LONG).show();
-                                return;
-                            }
-                            parsed[i] = m;
-                        }
-                        AppPrefs.savePeriodMinutes(MainActivity.this, parsed);
-                        PeriodSchedule.NextSlot next = PeriodSchedule.scheduleNextAlarm(MainActivity.this);
-                        DailyFileLogger.logAsync(MainActivity.this, "Schedule", "-", "TIMETABLE_UPDATED", next.label);
-                        Toast.makeText(MainActivity.this, "Timetable saved. Next: " + next.label, Toast.LENGTH_LONG).show();
+                    public void onClick(DialogInterface d, int dayIdx) {
+                        showDayPeriodsDialog(dayIdx);
                     }
                 })
                 .setNeutralButton("Reset Default", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface d, int w) {
-                        AppPrefs.resetPeriodMinutes(MainActivity.this);
-                        PeriodSchedule.scheduleNextAlarm(MainActivity.this);
-                        Toast.makeText(MainActivity.this, "Default timetable restored (10:35..15:10)", Toast.LENGTH_SHORT).show();
+                        PeriodSchedule.resetToDefaultTimetable(MainActivity.this);
+                        slideRepo.ensureSubjectFoldersExist();
+                        Toast.makeText(MainActivity.this, "Default generic timetable restored", Toast.LENGTH_SHORT).show();
                     }
                 })
-                .setNegativeButton("Cancel", null));
+                .setNegativeButton("Back", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) { showTeacherExportHub(); }
+                }));
+    }
+
+    private void showDayPeriodsDialog(final int dayIndex) {
+        final List<PeriodSchedule.Slot> daySlots = PeriodSchedule.getSlotsForDay(this, dayIndex);
+        String[] labels = new String[daySlots.size() + 1];
+        for (int i = 0; i < daySlots.size(); i++) {
+            PeriodSchedule.Slot s = daySlots.get(i);
+            String tag = s.noSave ? "[NO SAVES]" : ("[" + s.subjectFolder + "]");
+            labels[i] = (i + 1) + ". " + s.name + "  ("
+                    + PeriodSchedule.formatMinutes24h(s.startMin) + "–"
+                    + PeriodSchedule.formatMinutes24h(s.endMin) + ")  " + tag;
+        }
+        labels[daySlots.size()] = "+ Add Period after last slot";
+
+        showSafeDialog(new AlertDialog.Builder(this)
+                .setTitle(PeriodSchedule.DAY_NAMES[dayIndex] + " Periods (Tap to edit or + Add)")
+                .setItems(labels, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        if (which == daySlots.size()) {
+                            // Append new period after last slot
+                            int defaultStart = daySlots.isEmpty() ? 9 * 60 + 30 : daySlots.get(daySlots.size() - 1).endMin;
+                            int defaultEnd = Math.min(23 * 60 + 30, defaultStart + 50);
+                            PeriodSchedule.Slot added = new PeriodSchedule.Slot(
+                                    dayIndex, "Period " + (daySlots.size() + 1),
+                                    "Period " + (daySlots.size() + 1),
+                                    defaultStart, defaultEnd, false);
+                            showEditSinglePeriodDialog(dayIndex, -1, added);
+                        } else {
+                            showEditSinglePeriodDialog(dayIndex, which, daySlots.get(which));
+                        }
+                    }
+                })
+                .setNegativeButton("Back", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) { showChooseDayForTimetableEditor(); }
+                }));
+    }
+
+    private void showEditSinglePeriodDialog(final int dayIndex, final int slotPosInDay,
+                                            final PeriodSchedule.Slot initial) {
+        int dp = Math.max(1, (int) getResources().getDisplayMetrics().density);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(18 * dp, 10 * dp, 18 * dp, 6 * dp);
+
+        final EditText etName = new EditText(this);
+        etName.setHint("Period Name (e.g., Subject 1, Physics, Extra Class)");
+        etName.setText(initial.name);
+        box.addView(etName);
+
+        final EditText etFolder = new EditText(this);
+        etFolder.setHint("Subject Folder (optional; defaults to Period Name)");
+        etFolder.setText(initial.noSave ? "" : initial.subjectFolder);
+        box.addView(etFolder);
+
+        final EditText etStart = new EditText(this);
+        etStart.setHint("Start Time HH:MM (24-hr IST, e.g. 09:30)");
+        etStart.setInputType(InputType.TYPE_CLASS_DATETIME | InputType.TYPE_DATETIME_VARIATION_TIME);
+        etStart.setText(PeriodSchedule.formatMinutes24h(initial.startMin));
+        box.addView(etStart);
+
+        final EditText etEnd = new EditText(this);
+        etEnd.setHint("End Time HH:MM (24-hr IST, e.g. 10:30)");
+        etEnd.setInputType(InputType.TYPE_CLASS_DATETIME | InputType.TYPE_DATETIME_VARIATION_TIME);
+        etEnd.setText(PeriodSchedule.formatMinutes24h(initial.endMin));
+        box.addView(etEnd);
+
+        final CheckBox cbNoSave = new CheckBox(this);
+        cbNoSave.setText("NO SAVES break (skip live saves; background uploads still run)");
+        cbNoSave.setChecked(initial.noSave);
+        box.addView(cbNoSave);
+
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                .setTitle(slotPosInDay < 0 ? ("Add Period to " + PeriodSchedule.DAY_NAMES[dayIndex])
+                        : ("Edit Period (" + PeriodSchedule.DAY_NAMES[dayIndex] + ")"))
+                .setView(box)
+                .setPositiveButton("Save", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        String name = etName.getText().toString().trim();
+                        if (name.isEmpty()) name = "Period";
+                        String folder = etFolder.getText().toString().trim();
+                        if (folder.isEmpty()) folder = name;
+                        int startMin = PeriodSchedule.parseHHMM(etStart.getText().toString());
+                        int endMin = PeriodSchedule.parseHHMM(etEnd.getText().toString());
+                        boolean noSave = cbNoSave.isChecked();
+
+                        if (startMin < 0 || endMin <= startMin || endMin > 24 * 60) {
+                            Toast.makeText(MainActivity.this, "Invalid HH:MM range (End must be after Start)", Toast.LENGTH_LONG).show();
+                            return;
+                        }
+
+                        List<PeriodSchedule.Slot> all = PeriodSchedule.loadTimetable(MainActivity.this);
+                        List<PeriodSchedule.Slot> updatedAll = new ArrayList<>();
+                        int seenInDay = 0;
+                        for (int i = 0; i < all.size(); i++) {
+                            PeriodSchedule.Slot cur = all.get(i);
+                            if (cur.dayIndex == dayIndex) {
+                                if (slotPosInDay == seenInDay) {
+                                    updatedAll.add(new PeriodSchedule.Slot(dayIndex, name, noSave ? "" : folder, startMin, endMin, noSave));
+                                } else {
+                                    updatedAll.add(cur);
+                                }
+                                seenInDay++;
+                            } else {
+                                updatedAll.add(cur);
+                            }
+                        }
+                        if (slotPosInDay < 0) {
+                            updatedAll.add(new PeriodSchedule.Slot(dayIndex, name, noSave ? "" : folder, startMin, endMin, noSave));
+                        }
+                        PeriodSchedule.saveTimetable(MainActivity.this, updatedAll);
+                        slideRepo.ensureSubjectFoldersExist();
+                        DailyFileLogger.logAsync(MainActivity.this, "Schedule", "-", "TIMETABLE_SAVED", PeriodSchedule.DAY_NAMES[dayIndex]);
+                        Toast.makeText(MainActivity.this, "Timetable updated", Toast.LENGTH_SHORT).show();
+                        showDayPeriodsDialog(dayIndex);
+                    }
+                })
+                .setNegativeButton("Cancel", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) { showDayPeriodsDialog(dayIndex); }
+                });
+
+        if (slotPosInDay >= 0) {
+            builder.setNeutralButton("Delete", new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface d, int w) {
+                    List<PeriodSchedule.Slot> all = PeriodSchedule.loadTimetable(MainActivity.this);
+                    List<PeriodSchedule.Slot> updatedAll = new ArrayList<>();
+                    int seenInDay = 0;
+                    for (int i = 0; i < all.size(); i++) {
+                        PeriodSchedule.Slot cur = all.get(i);
+                        if (cur.dayIndex == dayIndex) {
+                            if (slotPosInDay != seenInDay) {
+                                updatedAll.add(cur);
+                            }
+                            seenInDay++;
+                        } else {
+                            updatedAll.add(cur);
+                        }
+                    }
+                    PeriodSchedule.saveTimetable(MainActivity.this, updatedAll);
+                    Toast.makeText(MainActivity.this, "Period removed", Toast.LENGTH_SHORT).show();
+                    showDayPeriodsDialog(dayIndex);
+                }
+            });
+        }
+        showSafeDialog(builder);
     }
 
     private void showStorageInfoDialog() {
-        int[] pMins = AppPrefs.getPeriodMinutes(this);
-        PeriodSchedule.NextSlot next = PeriodSchedule.computeNextSlot(this, System.currentTimeMillis());
-        String msg = "Mon–Fri IST Slots:\n"
-                + "  • Period 1: " + PeriodSchedule.formatMinutes12h(pMins[0]) + "\n"
-                + "  • Period 2: " + PeriodSchedule.formatMinutes12h(pMins[1]) + "\n"
-                + "  • Period 3: " + PeriodSchedule.formatMinutes12h(pMins[2]) + "\n"
-                + "  • Period 4: " + PeriodSchedule.formatMinutes12h(pMins[3]) + "\n"
-                + "  • Period 5: " + PeriodSchedule.formatMinutes12h(pMins[4]) + "\n"
-                + "  • After P5 / Sat-Sun: otherTeacherJunk (local only)\n\n"
-                + "Next Trigger: " + next.label + " (" + PeriodSchedule.formatIst(next.triggerAtMs) + ")\n\n"
-                + "Period Native Folders:\n  " + slideRepo.resolvePeriodsRootDir().getAbsolutePath() + "\n\n"
-                + "PDF Outbox:\n  " + PdfExporter.resolveOutboxDir(this).getAbsolutePath() + "\n\n"
-                + "Daily .txt Logs (open in password-locked File Manager):\n  "
+        String activeDesc = PeriodSchedule.describeCurrentAndNext(this, System.currentTimeMillis());
+        String msg = "Build: LiteBoard_Final_1\n"
+                + activeDesc + "\n"
+                + "Export Rule: Silent background bundle + Drive upload 15 min after each period ends (zero export alarms/popups).\n"
+                + "Deleted slides & OtherTeacherJunk are included in Drive uploads (uploaded on Mon–Fri working days).\n\n"
+                + "Subject Folders (Subject 1..7 + OtherTeacherJunk):\n  "
+                + slideRepo.resolveSubjectsRootDir().getAbsolutePath() + "\n\n"
+                + "Final PDFs (<period>_<timestamp>.pdf):\n  "
+                + PdfExporter.resolveFinalPdfsDir(this).getAbsolutePath() + "\n\n"
+                + "Daily .txt Logs (protected File Manager):\n  "
                 + DailyFileLogger.getTodayLogFile(this).getAbsolutePath();
 
         showSafeDialog(new AlertDialog.Builder(this)
@@ -833,7 +940,7 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
 
         TextView hint = new TextView(this);
         hint.setText("Paste your private Google Apps Script Web App URL & secret token "
-                + "(leave blank for Local Outbox mode).");
+                + "(leave blank for Local FinalPDFs mode).");
         hint.setTextSize(12f);
         box.addView(hint);
 
@@ -857,11 +964,11 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
                     public void onClick(DialogInterface d, int w) {
                         UploadConfig.saveBridge(MainActivity.this, etUrl.getText().toString(), etToken.getText().toString());
                         if (UploadConfig.isBridgeConfigured(MainActivity.this)) {
-                            ExportLogDb.getInstance(MainActivity.this).resetFailedToPending();
-                            UploadQueueManager.tryUploadPendingAsync(MainActivity.this);
+                            ExportLogDb.getInstance(MainActivity.this).promoteLocalAndFailedToPending();
+                            ExportCoordinator.triggerSilentCheckNow(MainActivity.this);
                             Toast.makeText(MainActivity.this, "Upload bridge saved", Toast.LENGTH_SHORT).show();
                         } else {
-                            Toast.makeText(MainActivity.this, "Switched to Local Outbox mode", Toast.LENGTH_SHORT).show();
+                            Toast.makeText(MainActivity.this, "Switched to Local FinalPDFs mode", Toast.LENGTH_SHORT).show();
                         }
                     }
                 })
@@ -869,7 +976,7 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
     }
 
     private void triggerManualExport() {
-        ExportCoordinator.runExportAsync(this, "Manual", new ExportCoordinator.ExportCallback() {
+        ExportCoordinator.runManualExportAsync(this, new ExportCoordinator.ExportCallback() {
             @Override
             public void onExportFinished(final boolean exported, final String message) {
                 runOnUiThread(new Runnable() {
@@ -974,7 +1081,7 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
             networkCallback = new ConnectivityManager.NetworkCallback() {
                 @Override
                 public void onAvailable(Network network) {
-                    UploadQueueManager.tryUploadPendingAsync(MainActivity.this);
+                    ExportCoordinator.triggerSilentCheckNow(MainActivity.this);
                 }
             };
             cm.registerNetworkCallback(req, networkCallback);
