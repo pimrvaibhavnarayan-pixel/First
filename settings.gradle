@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "LiteBoard_Final_1"
+rootProject.name = "LiteBoard_Final_2"
 include ':app'

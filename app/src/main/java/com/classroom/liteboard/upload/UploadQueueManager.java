@@ -24,18 +24,10 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/**
- * Ultra-low-RAM (~32 KB heap) streaming Google Drive uploader.
- * - Uses 2-pass exact Content-Length + fixed-length streaming in 12 KB chunks so large PDFs
- *   NEVER cause OutOfMemoryError spikes on Android 8.0 boards (~512 MB free RAM).
- * - Guarantees zero duplicate uploads via SHA-256 check + single-thread serialization.
- * - Uploads ALL generated PDFs (including otherTeacherJunk & PDFs containing deleted slides).
- */
 public final class UploadQueueManager {
     private static final int MAX_RETRIES = 12;
     private static final long MAX_UPLOAD_BYTES = 20L * 1024L * 1024L;
     private static final long[] BACKOFF_SECONDS = {30L, 60L, 120L, 240L, 480L, 600L};
-    // Multiple of 3 bytes (12,288) so chunked Base64 has zero internal '=' padding until final chunk
     private static final int RAW_CHUNK_SIZE = 12288;
 
     private static final AtomicBoolean RUNNING = new AtomicBoolean(false);
@@ -89,22 +81,18 @@ public final class UploadQueueManager {
     }
 
     public static void processPendingBlocking(final Context appCtx) {
-        if (!UploadConfig.isBridgeConfigured(appCtx) || !isOnline(appCtx)) {
-            return;
-        }
+        if (!UploadConfig.isBridgeConfigured(appCtx) || !isOnline(appCtx)) return;
         String webhookUrl = UploadConfig.getWebhookUrl(appCtx);
         String token = UploadConfig.getBridgeToken(appCtx);
         ExportLogDb db = ExportLogDb.getInstance(appCtx);
         List<ExportLogDb.LogEntry> pending = db.getPendingUploads(MAX_RETRIES);
-
         int highestFailureRetry = -1;
 
-        for (int i = 0; i < pending.size(); i++) {
+        for (ExportLogDb.LogEntry item : pending) {
             if (!isOnline(appCtx)) {
                 DailyFileLogger.logAsync(appCtx, "Queue", "-", "DEFERRED", "NetworkDisconnected");
                 break;
             }
-            ExportLogDb.LogEntry item = pending.get(i);
             File file = new File(item.localPath);
             if (!file.exists()) {
                 db.markFailed(item.id, MAX_RETRIES, "Local PDF missing");
@@ -129,8 +117,6 @@ public final class UploadQueueManager {
                         + "&sha256=" + URLEncoder.encode(item.sha256, "UTF-8")
                         + "&data=";
                 byte[] headerBytes = headerStr.getBytes(StandardCharsets.UTF_8);
-
-                // Pass 1: Compute exact URL-encoded Base64 length with ~16 KB RAM
                 long dataEncodedLen = measureUrlEncodedBase64Length(file);
                 long totalLength = headerBytes.length + dataEncodedLen;
 
@@ -144,7 +130,6 @@ public final class UploadQueueManager {
                 conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
                 conn.setFixedLengthStreamingMode(totalLength);
 
-                // Pass 2: Stream form header + chunked URL-encoded Base64 directly to socket
                 try (OutputStream os = new BufferedOutputStream(conn.getOutputStream(), 16384)) {
                     os.write(headerBytes);
                     streamUrlEncodedBase64(file, os);
@@ -168,9 +153,7 @@ public final class UploadQueueManager {
                 DailyFileLogger.logAsync(appCtx, item.periodLabel, item.filename, "UPLOAD_FAIL", errType);
                 highestFailureRetry = Math.max(highestFailureRetry, nextRetry);
             } finally {
-                if (conn != null) {
-                    conn.disconnect();
-                }
+                if (conn != null) conn.disconnect();
             }
         }
 
@@ -187,13 +170,8 @@ public final class UploadQueueManager {
             int n;
             while ((n = readFullyChunk(bis, raw)) > 0) {
                 byte[] b64 = Base64.encode(raw, 0, n, Base64.NO_WRAP);
-                for (int i = 0; i < b64.length; i++) {
-                    byte c = b64[i];
-                    if (c == '+' || c == '/' || c == '=') {
-                        total += 3L; // %2B, %2F, %3D
-                    } else {
-                        total += 1L;
-                    }
+                for (byte c : b64) {
+                    total += (c == '+' || c == '/' || c == '=') ? 3L : 1L;
                 }
             }
         }
@@ -206,25 +184,16 @@ public final class UploadQueueManager {
             int n;
             while ((n = readFullyChunk(bis, raw)) > 0) {
                 byte[] b64 = Base64.encode(raw, 0, n, Base64.NO_WRAP);
-                for (int i = 0; i < b64.length; i++) {
-                    byte c = b64[i];
-                    if (c == '+') {
-                        out.write('%'); out.write('2'); out.write('B');
-                    } else if (c == '/') {
-                        out.write('%'); out.write('2'); out.write('F');
-                    } else if (c == '=') {
-                        out.write('%'); out.write('3'); out.write('D');
-                    } else {
-                        out.write(c);
-                    }
+                for (byte c : b64) {
+                    if (c == '+') { out.write('%'); out.write('2'); out.write('B'); }
+                    else if (c == '/') { out.write('%'); out.write('2'); out.write('F'); }
+                    else if (c == '=') { out.write('%'); out.write('3'); out.write('D'); }
+                    else { out.write(c); }
                 }
             }
         }
     }
 
-    /**
-     * Reads up to raw.length bytes (preserving multiple-of-3 alignment until EOF).
-     */
     private static int readFullyChunk(BufferedInputStream bis, byte[] buf) throws IOException {
         int total = 0;
         while (total < buf.length) {
@@ -239,13 +208,9 @@ public final class UploadQueueManager {
         cancelScheduledBackoff();
         try {
             pendingBackoffTask = UPLOAD_EXEC.schedule(new Runnable() {
-                @Override
-                public void run() {
-                    tryUploadPendingAsync(appCtx);
-                }
+                @Override public void run() { tryUploadPendingAsync(appCtx); }
             }, delaySec, TimeUnit.SECONDS);
-        } catch (Throwable ignored) {
-        }
+        } catch (Throwable ignored) {}
     }
 
     private static void cancelScheduledBackoff() {

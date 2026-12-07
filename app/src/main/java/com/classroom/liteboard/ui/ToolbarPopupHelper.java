@@ -12,6 +12,7 @@ import android.widget.LinearLayout;
 import android.widget.PopupWindow;
 import android.widget.TextView;
 import com.classroom.liteboard.R;
+import com.classroom.liteboard.model.CanvasPattern;
 import com.classroom.liteboard.util.AppPrefs;
 
 public final class ToolbarPopupHelper {
@@ -27,7 +28,7 @@ public final class ToolbarPopupHelper {
     };
 
     public interface OnBackgroundSelected {
-        void onSelected(int color, boolean gridEnabled);
+        void onSelected(int color, boolean gridEnabled, CanvasPattern pattern);
     }
 
     public interface OnPenChanged {
@@ -47,6 +48,7 @@ public final class ToolbarPopupHelper {
 
     public static PopupWindow showBackgroundPopup(final Activity act, View anchor,
                                                   final int currentBg, final boolean currentGrid,
+                                                  final CanvasPattern currentPattern,
                                                   final OnBackgroundSelected listener) {
         if (act.isFinishing() || act.isDestroyed()) return null;
         final int dp = Math.max(1, (int) act.getResources().getDisplayMetrics().density);
@@ -55,10 +57,11 @@ public final class ToolbarPopupHelper {
 
         final boolean[] gridState = {currentGrid};
         final int[] bgState = {currentBg};
+        final CanvasPattern[] patState = {currentPattern != null ? currentPattern : CanvasPattern.PLAIN};
 
         LinearLayout gridBox = new LinearLayout(act);
         gridBox.setOrientation(LinearLayout.VERTICAL);
-        gridBox.setPadding(12 * dp, 12 * dp, 12 * dp, 8 * dp);
+        gridBox.setPadding(12 * dp, 10 * dp, 12 * dp, 6 * dp);
 
         for (int row = 0; row < 2; row++) {
             LinearLayout rowLayout = new LinearLayout(act);
@@ -71,7 +74,7 @@ public final class ToolbarPopupHelper {
                     @Override
                     public void onClick(View v) {
                         bgState[0] = c;
-                        listener.onSelected(bgState[0], gridState[0]);
+                        listener.onSelected(bgState[0], gridState[0], patState[0]);
                         safeDismiss(ref[0]);
                     }
                 });
@@ -81,12 +84,41 @@ public final class ToolbarPopupHelper {
         }
         root.addView(gridBox);
 
+        // Pattern row: Plain, Ruled, Graph, Dot-Grid
+        LinearLayout patRow = new LinearLayout(act);
+        patRow.setOrientation(LinearLayout.HORIZONTAL);
+        patRow.setGravity(Gravity.CENTER);
+        patRow.setPadding(10 * dp, 4 * dp, 10 * dp, 8 * dp);
+
+        final CanvasPattern[] patterns = {
+                CanvasPattern.PLAIN, CanvasPattern.RULED, CanvasPattern.GRAPH, CanvasPattern.DOT_GRID
+        };
+        final String[] patLabels = {"Plain", "Ruled", "Graph", "Dot-Grid"};
+
+        for (int i = 0; i < patterns.length; i++) {
+            final CanvasPattern pMode = patterns[i];
+            boolean active = (patState[0] == pMode);
+            Button pb = makeTabButton(act, dp, patLabels[i], active);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, 36 * dp, 1f);
+            lp.setMargins(3 * dp, 0, 3 * dp, 0);
+            pb.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    patState[0] = pMode;
+                    listener.onSelected(bgState[0], gridState[0], patState[0]);
+                    safeDismiss(ref[0]);
+                }
+            });
+            patRow.addView(pb, lp);
+        }
+        root.addView(patRow);
+
         Button gridBtn = makeFlatActionButton(act, dp, currentGrid ? "Grid Lines: ON" : "Grid Lines: OFF");
         gridBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 gridState[0] = !gridState[0];
-                listener.onSelected(bgState[0], gridState[0]);
+                listener.onSelected(bgState[0], gridState[0], patState[0]);
                 safeDismiss(ref[0]);
             }
         });

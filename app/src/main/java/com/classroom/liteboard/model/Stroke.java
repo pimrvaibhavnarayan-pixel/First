@@ -5,13 +5,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
-/**
- * Compact primitive-array vector stroke in 1920x1080 virtual space.
- * - Lazily caches a Path for smooth 60fps pinch-zoom and panning without per-frame allocations;
- *   cache can be cleared instantly under memory pressure.
- * - Uses fast Liang-Barsky vector segment clipping for ink-only Square Area & Palm erasing
- *   so background color and static grid lines are NEVER erased.
- */
 public final class Stroke {
     public static final int TYPE_THIN_PEN = 0;
     public static final int TYPE_THICK_PEN = 1;

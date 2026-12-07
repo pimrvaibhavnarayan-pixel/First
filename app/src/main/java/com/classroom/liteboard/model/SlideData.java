@@ -5,8 +5,8 @@ import java.util.List;
 
 /**
  * Lightweight vector representation of a single whiteboard slide.
- * Tracks subject folder ownership, native timestamped filename, finalized state,
- * total strokes (>15 rule), and 7-stroke chunk counter (reset to 1 on Undo).
+ * Stores per-slide backgroundColor, gridEnabled, and pattern (CanvasPattern)
+ * so mixed-pattern slides render identically on screen and in exported PDFs.
  */
 public final class SlideData {
     public static final int DEFAULT_BG_COLOR = 0xFF333E3E;
@@ -16,29 +16,26 @@ public final class SlideData {
     public int pageNumber;
     public int backgroundColor;
     public boolean gridEnabled;
+    public CanvasPattern pattern;
     public long createdAtMs;
     public long updatedAtMs;
     public long exportedAtMs;
 
-    // Subject folder name (e.g., "Subject 1".."Subject 7", custom period folder, or "OtherTeacherJunk")
     public String periodFolder;
-    // Saved filename inside periodFolder (e.g., "20261206_101522_123_s_0001.slb")
     public String savedFileName;
-    // Once finalized (via '+', navigating away, or loaded from disk), edits overwrite same file/timestamp
     public boolean isFinalized;
-    // Total user strokes on this slide (used for >15 strokes 4.5-min periodic save rule)
     public int userStrokeCounter;
-    // Active 7-stroke chunk progress (0..7; Undo resets to 0 so next stroke starts at 1 of 7)
     public int chunkStrokeCounter;
 
     public final List<Stroke> strokes;
 
     public SlideData(String slideId, int pageNumber, int backgroundColor, boolean gridEnabled,
-                     String periodFolder, long nowMs) {
+                     CanvasPattern pattern, String periodFolder, long nowMs) {
         this.slideId = slideId;
         this.pageNumber = pageNumber;
         this.backgroundColor = backgroundColor;
         this.gridEnabled = gridEnabled;
+        this.pattern = pattern != null ? pattern : CanvasPattern.PLAIN;
         this.periodFolder = (periodFolder != null && !periodFolder.isEmpty()) ? periodFolder : "OtherTeacherJunk";
         this.createdAtMs = nowMs;
         this.updatedAtMs = nowMs;
@@ -48,6 +45,10 @@ public final class SlideData {
         this.userStrokeCounter = 0;
         this.chunkStrokeCounter = 0;
         this.strokes = new ArrayList<>();
+    }
+
+    public boolean isStaticGraph() {
+        return pattern == CanvasPattern.GRAPH;
     }
 
     public boolean hasVisibleInk() {
@@ -68,7 +69,8 @@ public final class SlideData {
     }
 
     public SlideData snapshotForIo() {
-        SlideData copy = new SlideData(slideId, pageNumber, backgroundColor, gridEnabled, periodFolder, createdAtMs);
+        SlideData copy = new SlideData(slideId, pageNumber, backgroundColor, gridEnabled,
+                pattern, periodFolder, createdAtMs);
         copy.updatedAtMs = updatedAtMs;
         copy.exportedAtMs = exportedAtMs;
         copy.savedFileName = savedFileName;

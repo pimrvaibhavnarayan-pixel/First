@@ -10,8 +10,8 @@ android {
         applicationId "com.classroom.liteboard"
         minSdk 26
         targetSdk 28
-        versionCode 4
-        versionName "LiteBoard_Final_1"
+        versionCode 5
+        versionName "LiteBoard_Final_2"
     }
 
     signingConfigs {

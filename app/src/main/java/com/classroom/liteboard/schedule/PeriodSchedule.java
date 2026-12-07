@@ -14,21 +14,9 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.TimeZone;
 
-/**
- * Generic Mon-Fri IST Day-Aware Timetable (no AlarmManager alarms).
- *
- * Default timetable loaded directly from generic_timetable final.docx with only contradictory
- * overlap corrected (12:10-1:00 followed by 1:00-1:30 -> next start taken as previous end):
- *   - Subject folders: "Subject 1" through "Subject 7" (plus custom period names & "OtherTeacherJunk").
- *   - NO SAVES break (13:00-13:30) + non-class slots (SPORTS / LIBRARY) skip live folder saving
- *     while allowing background PDF exports & Google Drive uploads to continue normally.
- *   - Exports trigger silently 15 minutes after each savable period ends.
- *   - Any notes written outside scheduled periods / after hours / weekends route to OtherTeacherJunk
- *     and upload to Google Drive on the next Mon-Fri working day as soon as the app runs.
- */
 public final class PeriodSchedule {
     public static final TimeZone IST = TimeZone.getTimeZone("Asia/Kolkata");
-    public static final long EXPORT_DELAY_MS = 15L * 60_000L; // 15 minutes after period end
+    public static final long EXPORT_DELAY_MS = 15L * 60_000L;
     public static final String LABEL_JUNK = "otherTeacherJunk";
     public static final String FOLDER_JUNK = "OtherTeacherJunk";
 
@@ -36,16 +24,15 @@ public final class PeriodSchedule {
             "Subject 1", "Subject 2", "Subject 3", "Subject 4",
             "Subject 5", "Subject 6", "Subject 7"
     };
-
     public static final String[] DAY_NAMES = {"MON", "TUE", "WED", "THU", "FRI"};
 
     public static final class Slot {
-        public final int dayIndex;       // 0=MON .. 4=FRI
-        public String name;              // Display / period name (e.g., "Subject 6 LAB", "NO SAVES", custom)
-        public String subjectFolder;     // Target folder under Subjects/ (e.g., "Subject 6")
-        public int startMin;             // Minutes from midnight (IST)
-        public int endMin;               // Minutes from midnight (IST)
-        public boolean noSave;           // True for NO SAVES / break slots
+        public final int dayIndex;
+        public String name;
+        public String subjectFolder;
+        public int startMin;
+        public int endMin;
+        public boolean noSave;
 
         public Slot(int dayIndex, String name, String subjectFolder, int startMin, int endMin, boolean noSave) {
             this.dayIndex = dayIndex;
@@ -68,9 +55,9 @@ public final class PeriodSchedule {
     }
 
     public static final class ResolvedSlot {
-        public final Slot slot;          // null if outside Mon-Fri timetable (junk/after-hours)
+        public final Slot slot;
         public final boolean isNoSave;
-        public final String folderName;  // Subject folder or OtherTeacherJunk (empty if isNoSave)
+        public final String folderName;
         public final String periodName;
 
         public ResolvedSlot(Slot slot, boolean isNoSave, String folderName, String periodName) {
@@ -107,13 +94,8 @@ public final class PeriodSchedule {
 
     private PeriodSchedule() {}
 
-    // ---------------------------------------------------------
-    // Default Timetable (from generic_timetable final.docx)
-    // Contradictory 12:10-1:00 / 12:50-1:30 fixed to 12:10-13:00 & 13:00-13:30
-    // ---------------------------------------------------------
     public static List<Slot> buildDefaultTimetable() {
         List<Slot> list = new ArrayList<>();
-        // MON (dayIndex 0)
         list.add(new Slot(0, "Subject 1",     "Subject 1", 9 * 60 + 30,  10 * 60 + 30, false));
         list.add(new Slot(0, "Subject 2",     "Subject 2", 10 * 60 + 30, 11 * 60 + 20, false));
         list.add(new Slot(0, "Subject 5",     "Subject 5", 11 * 60 + 20, 13 * 60 + 0,  false));
@@ -122,7 +104,6 @@ public final class PeriodSchedule {
         list.add(new Slot(0, "Subject 6 LAB", "Subject 6", 14 * 60 + 30, 16 * 60 + 10, false));
         list.add(new Slot(0, "Library",       "",          16 * 60 + 10, 16 * 60 + 40, true));
 
-        // TUE (dayIndex 1)
         list.add(new Slot(1, "Subject 3",     "Subject 3", 9 * 60 + 30,  10 * 60 + 30, false));
         list.add(new Slot(1, "Subject 2",     "Subject 2", 10 * 60 + 30, 11 * 60 + 20, false));
         list.add(new Slot(1, "Subject 1 LAB", "Subject 1", 11 * 60 + 20, 13 * 60 + 0,  false));
@@ -130,7 +111,6 @@ public final class PeriodSchedule {
         list.add(new Slot(1, "Subject 4 LAB", "Subject 4", 13 * 60 + 30, 15 * 60 + 20, false));
         list.add(new Slot(1, "Sports",        "",          15 * 60 + 20, 16 * 60 + 40, true));
 
-        // WED (dayIndex 2)
         list.add(new Slot(2, "Subject 1",     "Subject 1", 9 * 60 + 30,  10 * 60 + 30, false));
         list.add(new Slot(2, "Subject 2",     "Subject 2", 10 * 60 + 30, 11 * 60 + 20, false));
         list.add(new Slot(2, "Subject 4",     "Subject 4", 11 * 60 + 20, 13 * 60 + 0,  false));
@@ -138,7 +118,6 @@ public final class PeriodSchedule {
         list.add(new Slot(2, "Subject 5",     "Subject 5", 13 * 60 + 30, 15 * 60 + 20, false));
         list.add(new Slot(2, "Sports",        "",          15 * 60 + 20, 16 * 60 + 40, true));
 
-        // THU (dayIndex 3)
         list.add(new Slot(3, "Subject 1",     "Subject 1", 9 * 60 + 30,  10 * 60 + 30, false));
         list.add(new Slot(3, "Subject 2",     "Subject 2", 10 * 60 + 30, 11 * 60 + 20, false));
         list.add(new Slot(3, "Subject 3",     "Subject 3", 11 * 60 + 20, 12 * 60 + 10, false));
@@ -147,7 +126,6 @@ public final class PeriodSchedule {
         list.add(new Slot(3, "Subject 3 LAB", "Subject 3", 13 * 60 + 30, 15 * 60 + 20, false));
         list.add(new Slot(3, "Sports",        "",          15 * 60 + 20, 16 * 60 + 40, true));
 
-        // FRI (dayIndex 4)
         list.add(new Slot(4, "Subject 1",     "Subject 1", 9 * 60 + 30,  10 * 60 + 30, false));
         list.add(new Slot(4, "Subject 2",     "Subject 2", 10 * 60 + 30, 11 * 60 + 20, false));
         list.add(new Slot(4, "Subject 7 LAB", "Subject 7", 11 * 60 + 20, 12 * 60 + 10, false));
@@ -159,16 +137,11 @@ public final class PeriodSchedule {
         return resolveAllDayConflicts(list);
     }
 
-    /**
-     * Resolves any overlapping/contradictory slot boundaries per weekday:
-     * start of next period is taken as end of previous period when endMin > next.startMin.
-     */
     public static List<Slot> resolveAllDayConflicts(List<Slot> input) {
         List<Slot> out = new ArrayList<>();
         for (int day = 0; day < 5; day++) {
             List<Slot> daySlots = new ArrayList<>();
-            for (int i = 0; i < input.size(); i++) {
-                Slot s = input.get(i);
+            for (Slot s : input) {
                 if (s != null && s.dayIndex == day && s.startMin >= 0 && s.endMin > s.startMin && s.endMin <= 24 * 60) {
                     daySlots.add(s);
                 }
@@ -184,18 +157,12 @@ public final class PeriodSchedule {
                 Slot cur = daySlots.get(i);
                 Slot next = daySlots.get(i + 1);
                 if (cur.endMin > next.startMin) {
-                    if (next.startMin > cur.startMin) {
-                        cur.endMin = next.startMin;
-                    } else {
-                        next.startMin = cur.endMin;
-                    }
+                    if (next.startMin > cur.startMin) cur.endMin = next.startMin;
+                    else next.startMin = cur.endMin;
                 }
             }
-            for (int i = 0; i < daySlots.size(); i++) {
-                Slot s = daySlots.get(i);
-                if (s.endMin > s.startMin) {
-                    out.add(s);
-                }
+            for (Slot s : daySlots) {
+                if (s.endMin > s.startMin) out.add(s);
             }
         }
         return out;
@@ -203,23 +170,16 @@ public final class PeriodSchedule {
 
     public static List<Slot> loadTimetable(Context ctx) {
         String blob = AppPrefs.getCustomTimetableBlob(ctx);
-        if (blob == null || blob.trim().isEmpty()) {
-            return buildDefaultTimetable();
-        }
+        if (blob == null || blob.trim().isEmpty()) return buildDefaultTimetable();
         List<Slot> parsed = deserializeTimetable(blob);
-        if (parsed.isEmpty()) {
-            return buildDefaultTimetable();
-        }
-        return resolveAllDayConflicts(parsed);
+        return parsed.isEmpty() ? buildDefaultTimetable() : resolveAllDayConflicts(parsed);
     }
 
     public static List<Slot> getSlotsForDay(Context ctx, int dayIndex) {
         List<Slot> all = loadTimetable(ctx);
         List<Slot> out = new ArrayList<>();
-        for (int i = 0; i < all.size(); i++) {
-            if (all.get(i).dayIndex == dayIndex) {
-                out.add(all.get(i));
-            }
+        for (Slot s : all) {
+            if (s.dayIndex == dayIndex) out.add(s);
         }
         return out;
     }
@@ -227,8 +187,7 @@ public final class PeriodSchedule {
     public static void saveTimetable(Context ctx, List<Slot> slots) {
         List<Slot> clean = resolveAllDayConflicts(slots);
         StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < clean.size(); i++) {
-            Slot s = clean.get(i);
+        for (Slot s : clean) {
             sb.append(s.dayIndex).append('\t')
               .append(cleanField(s.name)).append('\t')
               .append(cleanField(s.subjectFolder)).append('\t')
@@ -245,37 +204,29 @@ public final class PeriodSchedule {
 
     private static List<Slot> deserializeTimetable(String blob) {
         List<Slot> list = new ArrayList<>();
-        String[] lines = blob.split("\n");
-        for (int i = 0; i < lines.length; i++) {
-            String line = lines[i].trim();
+        for (String rawLine : blob.split("\n")) {
+            String line = rawLine.trim();
             if (line.isEmpty()) continue;
             String[] p = line.split("\t", -1);
             if (p.length < 6) continue;
             try {
                 int day = Integer.parseInt(p[0]);
                 if (day < 0 || day > 4) continue;
-                String name = p[1];
-                String folder = p[2];
                 int startMin = Integer.parseInt(p[3]);
                 int endMin = Integer.parseInt(p[4]);
                 boolean noSave = "1".equals(p[5]);
                 if (startMin >= 0 && endMin > startMin && endMin <= 24 * 60) {
-                    list.add(new Slot(day, name, folder, startMin, endMin, noSave));
+                    list.add(new Slot(day, p[1], p[2], startMin, endMin, noSave));
                 }
-            } catch (Throwable ignored) {
-            }
+            } catch (Throwable ignored) {}
         }
         return list;
     }
 
     public static Set<String> getAllKnownSubjectFolders(Context ctx) {
         Set<String> folders = new LinkedHashSet<>();
-        for (int i = 0; i < DEFAULT_SUBJECT_FOLDERS.length; i++) {
-            folders.add(DEFAULT_SUBJECT_FOLDERS[i]);
-        }
-        List<Slot> slots = loadTimetable(ctx);
-        for (int i = 0; i < slots.size(); i++) {
-            Slot s = slots.get(i);
+        for (String f : DEFAULT_SUBJECT_FOLDERS) folders.add(f);
+        for (Slot s : loadTimetable(ctx)) {
             if (!s.noSave && s.subjectFolder != null && !s.subjectFolder.isEmpty()) {
                 folders.add(s.subjectFolder);
             }
@@ -284,29 +235,16 @@ public final class PeriodSchedule {
         return folders;
     }
 
-    /**
-     * Resolves the currently running slot for a given IST timestamp.
-     * - Always routes to the CURRENTLY running period (never back into an already-ended period).
-     * - Returns isNoSave=true during NO SAVES / Sports / Library slots.
-     * - Returns OtherTeacherJunk outside scheduled school hours or on weekends.
-     */
     public static ResolvedSlot resolveActiveSlot(Context ctx, long timeMs) {
         Calendar cal = Calendar.getInstance(IST);
         cal.setTimeInMillis(timeMs);
         int dayIdx = calendarDowToDayIndex(cal.get(Calendar.DAY_OF_WEEK));
-        if (dayIdx < 0) {
-            return new ResolvedSlot(null, false, FOLDER_JUNK, LABEL_JUNK);
-        }
-        int minOfDay = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE);
-        List<Slot> daySlots = getSlotsForDay(ctx, dayIdx);
+        if (dayIdx < 0) return new ResolvedSlot(null, false, FOLDER_JUNK, LABEL_JUNK);
 
-        // Pick active slot where startMin <= minOfDay < endMin
-        for (int i = 0; i < daySlots.size(); i++) {
-            Slot s = daySlots.get(i);
+        int minOfDay = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE);
+        for (Slot s : getSlotsForDay(ctx, dayIdx)) {
             if (minOfDay >= s.startMin && minOfDay < s.endMin) {
-                if (s.noSave) {
-                    return new ResolvedSlot(s, true, "", s.name);
-                }
+                if (s.noSave) return new ResolvedSlot(s, true, "", s.name);
                 return new ResolvedSlot(s, false, s.subjectFolder, s.name);
             }
         }
@@ -323,10 +261,6 @@ public final class PeriodSchedule {
         return calendarDowToDayIndex(cal.get(Calendar.DAY_OF_WEEK)) >= 0;
     }
 
-    /**
-     * Returns all savable periods from the last 7 days (including today) whose
-     * periodEnd + 15 minutes has already passed as of nowMs.
-     */
     public static List<DueExportWindow> listDuePeriodExportWindows(Context ctx, long nowMs) {
         List<DueExportWindow> due = new ArrayList<>();
         List<Slot> timetable = loadTimetable(ctx);
@@ -338,7 +272,6 @@ public final class PeriodSchedule {
         base.set(Calendar.SECOND, 0);
         base.set(Calendar.MILLISECOND, 0);
 
-        // Check up to 7 days back so missed periods upload on the next Mon-Fri working day
         for (int offset = 6; offset >= 0; offset--) {
             Calendar day = (Calendar) base.clone();
             day.add(Calendar.DAY_OF_YEAR, -offset);
@@ -348,24 +281,14 @@ public final class PeriodSchedule {
             long midnight = day.getTimeInMillis();
             String ymd = formatIstDate(midnight);
 
-            for (int i = 0; i < timetable.size(); i++) {
-                Slot s = timetable.get(i);
+            for (Slot s : timetable) {
                 if (s.dayIndex != dayIdx || s.noSave || s.subjectFolder.isEmpty()) continue;
-
                 long startMs = midnight + s.startMin * 60_000L;
                 long endMs = midnight + s.endMin * 60_000L - 1L;
                 long readyMs = midnight + s.endMin * 60_000L + EXPORT_DELAY_MS;
                 if (nowMs >= readyMs) {
-                    due.add(new DueExportWindow(
-                            s.slotKey(ymd),
-                            s.name,
-                            s.pdfPrefix(),
-                            s.subjectFolder,
-                            ymd,
-                            startMs,
-                            endMs,
-                            readyMs
-                    ));
+                    due.add(new DueExportWindow(s.slotKey(ymd), s.name, s.pdfPrefix(),
+                            s.subjectFolder, ymd, startMs, endMs, readyMs));
                 }
             }
         }

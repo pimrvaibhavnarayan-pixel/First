@@ -30,6 +30,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 import com.classroom.liteboard.export.ExportCoordinator;
 import com.classroom.liteboard.export.PdfExporter;
+import com.classroom.liteboard.model.CanvasPattern;
 import com.classroom.liteboard.model.SlideData;
 import com.classroom.liteboard.schedule.PeriodSchedule;
 import com.classroom.liteboard.storage.ExportLogDb;
@@ -45,18 +46,15 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * LiteBoard_Final_1 (LiteBoard.apk)
+ * LiteBoard_Final_2 (LiteBoard.apk)
  *
- * Generic classroom-ready release for Senses 75IP1000 & low-RAM Android 8.0+ boards:
- * - Static full-screen grid lines (never shift or shrink on zoom-in, zoom-out, or pan).
- * - Generic Mon-Fri IST timetable with Subject 1..Subject 7 folders, NO SAVES breaks,
- *   customizable period names/times, and '+' to add extra periods inside PIN 1422 settings.
- * - 7-stroke chunking (every 7th stroke checks active period/slot & checkpoints; Undo resets chunk to 1).
- * - Silent, alarm-free background PDF bundling & Drive upload 15 min after each period ends
- *   into /sdcard/SensesNotes/FinalPDFs/<period>_<pdfCreationTimestamp>.pdf (zero export popups).
- * - Includes deleted_*.slb snapshots and otherTeacherJunk PDFs in Drive uploads (uploaded on next
- *   Mon-Fri working day as soon as app runs; strict SHA-256 deduplication prevents double uploads).
- * - Streaming ~32 KB RAM Drive uploader + deep low-RAM / ANR / OOM crash hardening.
+ * Updates in LiteBoard_Final_2:
+ * 1. "Quit Safely" flushes all session pages to persistent period/subject storage, resets active
+ *    UI session state so reopening starts at a single blank slide (1/1, PLAIN), and appends any
+ *    new pages created in the continuing period in chronological order for PDF bundling.
+ * 2. One-time per-slide GRAPH pattern (plus PLAIN, RULED, DOT_GRID) rendered procedurally
+ *    with zero Bitmaps/BitmapShaders; locks pan/zoom on GRAPH slides and re-enables on '+'
+ *    or non-graph slides while keeping existing background persistence unchanged.
  */
 public final class MainActivity extends Activity implements ExportCoordinator.ActiveSlideProvider {
     private static final int REQ_STORAGE = 1001;
@@ -76,12 +74,12 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
     private ImageButton btnAddSlide, btnPrevSlide, btnNextSlide;
     private TextView txtPageCounter;
     private boolean toolbarExpanded = true;
+    private boolean quittingSafely = false;
     private PopupWindow activePopup;
     private AlertDialog activeDialog;
 
     private ConnectivityManager.NetworkCallback networkCallback;
 
-    // 4.5-minute periodic auto-save timer for new slides once >15 strokes are reached
     private final Handler periodicHandler = new Handler(Looper.getMainLooper());
     private boolean periodicTimerActive = false;
     private final Runnable periodicSaveRunnable = new Runnable() {
@@ -128,9 +126,11 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
         super.onPause();
         stopPeriodicTimer();
         dismissActivePopup();
-        SlideData snap = boardView != null ? boardView.snapshotCurrentSlide() : null;
-        if (snap != null && snap.hasVisibleInk()) {
-            slideRepo.saveSlideAsync(snap, !snap.isFinalized);
+        if (!quittingSafely) {
+            SlideData snap = boardView != null ? boardView.snapshotCurrentSlide() : null;
+            if (snap != null && snap.hasVisibleInk()) {
+                slideRepo.saveSlideAsync(snap, !snap.isFinalized);
+            }
         }
     }
 
@@ -158,10 +158,12 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
         unregisterNetworkRetryCallback();
         dismissActivePopup();
         dismissActiveDialog();
-        SlideData snap = boardView != null ? boardView.snapshotCurrentSlide() : null;
-        if (snap != null && snap.hasVisibleInk()) {
-            slideRepo.saveSlideAsync(snap, !snap.isFinalized);
-            slideRepo.flushPendingIoBlocking(1500L);
+        if (!quittingSafely) {
+            SlideData snap = boardView != null ? boardView.snapshotCurrentSlide() : null;
+            if (snap != null && snap.hasVisibleInk()) {
+                slideRepo.saveSlideAsync(snap, !snap.isFinalized);
+                slideRepo.flushPendingIoBlocking(1500L);
+            }
         }
         if (boardView != null) {
             boardView.releaseBitmap();
@@ -217,7 +219,6 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
         root.addView(boardView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // Bottom-left cluster: 3-line Menu, Hide/Show bar, Manual Save Floppy-Disk icon
         LinearLayout leftCluster = new LinearLayout(this);
         leftCluster.setOrientation(LinearLayout.HORIZONTAL);
         leftCluster.setGravity(Gravity.CENTER_VERTICAL);
@@ -234,7 +235,6 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
         leftLp.setMargins(14 * dp, 0, 0, 12 * dp);
         root.addView(leftCluster, leftLp);
 
-        // Bottom-center S-write-style toolbar + 1-finger/3-finger toggle
         centerToolbar = new LinearLayout(this);
         centerToolbar.setOrientation(LinearLayout.HORIZONTAL);
         centerToolbar.setGravity(Gravity.CENTER_VERTICAL);
@@ -263,7 +263,6 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
         centerLp.setMargins(0, 0, 0, 10 * dp);
         root.addView(centerToolbar, centerLp);
 
-        // Bottom-right cluster: '+' new slide & '< 1/1 >' page pill
         rightToolbar = new LinearLayout(this);
         rightToolbar.setOrientation(LinearLayout.HORIZONTAL);
         rightToolbar.setGravity(Gravity.CENTER_VERTICAL);
@@ -313,7 +312,7 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
                 activePopup = ToolbarPopupHelper.showMenuPopup(MainActivity.this, btnMenu,
                         new ToolbarPopupHelper.OnMenuAction() {
                             @Override public void onExportSettings() { showPinPromptForExportSettings(); }
-                            @Override public void onQuit() { finish(); }
+                            @Override public void onQuit() { quitSafelyAndResetSession(); }
                         });
             }
         });
@@ -330,7 +329,6 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
             }
         });
 
-        // Manual Save Floppy-Disk button: saves .slb instantly with timestamp & restarts 4.5-min timer
         btnSaveFloppy.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -357,12 +355,18 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
                 SlideData s = boardView.getCurrentSlide();
                 if (s == null) return;
                 activePopup = ToolbarPopupHelper.showBackgroundPopup(
-                        MainActivity.this, btnBg, s.backgroundColor, s.gridEnabled,
+                        MainActivity.this, btnBg, s.backgroundColor, s.gridEnabled, s.pattern,
                         new ToolbarPopupHelper.OnBackgroundSelected() {
                             @Override
-                            public void onSelected(int color, boolean gridEnabled) {
-                                boardView.setBackgroundColorAndGrid(color, gridEnabled);
+                            public void onSelected(int color, boolean gridEnabled, CanvasPattern pattern) {
+                                boardView.setBackgroundStyle(color, gridEnabled, pattern);
                                 AppPrefs.saveGridEnabled(MainActivity.this, gridEnabled);
+                                if (pattern == CanvasPattern.GRAPH) {
+                                    // Lock pan/zoom & sync hand icon to 1-finger mode on static graph
+                                    boardView.setMultiFingerMode(false);
+                                }
+                                refreshHandModeIcon();
+
                                 SlideData cur = boardView.snapshotCurrentSlide();
                                 if (cur != null && cur.isFinalized && cur.hasVisibleInk()) {
                                     slideRepo.saveSlideAsync(cur, false);
@@ -429,6 +433,10 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
         btnHandMode.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                if (boardView.isGraphLocked()) {
+                    Toast.makeText(MainActivity.this, "Pan & zoom locked on static Graph slide", Toast.LENGTH_SHORT).show();
+                    return;
+                }
                 boolean nextMulti = !boardView.isMultiFingerMode();
                 boardView.setMultiFingerMode(nextMulti);
                 AppPrefs.saveMultiFingerMode(MainActivity.this, nextMulti);
@@ -508,13 +516,34 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
     }
 
     /**
-     * Enforces 7-stroke chunking + >15 stroke 4.5-min periodic save + earlier-slide per-stroke save:
-     * - Earlier finalized slide: non-blocking per-stroke overwrite retaining original filename/timestamp.
-     * - New slide:
-     *     - Every 7th stroke (reachedChunkBoundary): checks current clock/active period & checkpoints save
-     *       into currently running period's Subject folder (never into an ended period; skips NO SAVES).
-     *     - Once >15 strokes are crossed: starts the 4.5-minute periodic save timer.
+     * "Quit Safely":
+     * 1) Commits/saves current session slide to its period/subject folder.
+     * 2) Clears active UI session state & resets counter to 1/1 (PLAIN) for next launch,
+     *    while keeping all saved .slb files in the period folder intact for chronological PDF bundling.
      */
+    private void quitSafelyAndResetSession() {
+        quittingSafely = true;
+        stopPeriodicTimer();
+        dismissActivePopup();
+
+        SlideData snap = boardView != null ? boardView.snapshotCurrentSlide() : null;
+        if (snap != null && snap.hasVisibleInk()) {
+            slideRepo.saveSlideBlocking(snap, !snap.isFinalized);
+        }
+        slideRepo.flushPendingIoBlocking(1500L);
+        slideRepo.clearActiveSessionUiState();
+
+        // Reset active UI workspace to single blank slide 1/1 with PLAIN pattern
+        SlideData blank = slideRepo.createNewSlide(SlideData.DEFAULT_BG_COLOR,
+                AppPrefs.isGridEnabled(this), CanvasPattern.PLAIN);
+        slideMetaList = slideRepo.listAllMeta();
+        currentSlideIndex = 0;
+        boardView.setSlide(blank);
+        updatePageCounter();
+
+        finish();
+    }
+
     private void handlePostStrokeSaveRules(int totalUserStrokesOnSlide, boolean reachedChunkBoundary) {
         SlideData cur = boardView.getCurrentSlide();
         if (cur == null) return;
@@ -590,7 +619,7 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
         slideMetaList = slideRepo.listAllMeta();
         boolean prefGrid = AppPrefs.isGridEnabled(this);
         if (slideMetaList.isEmpty()) {
-            SlideData first = slideRepo.createNewSlide(SlideData.DEFAULT_BG_COLOR, prefGrid);
+            SlideData first = slideRepo.createNewSlide(SlideData.DEFAULT_BG_COLOR, prefGrid, CanvasPattern.PLAIN);
             slideMetaList = slideRepo.listAllMeta();
             currentSlideIndex = 0;
             boardView.setSlide(first);
@@ -598,20 +627,31 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
             currentSlideIndex = slideMetaList.size() - 1;
             SlideData last = slideRepo.loadSlide(slideMetaList.get(currentSlideIndex).slideId);
             if (last == null) {
-                last = slideRepo.createNewSlide(SlideData.DEFAULT_BG_COLOR, prefGrid);
+                last = slideRepo.createNewSlide(SlideData.DEFAULT_BG_COLOR, prefGrid, CanvasPattern.PLAIN);
                 slideMetaList = slideRepo.listAllMeta();
                 currentSlideIndex = slideMetaList.size() - 1;
             }
             boardView.setSlide(last);
         }
+        refreshHandModeIcon();
         updatePageCounter();
     }
 
+    /**
+     * '+' New Slide:
+     * - Finalizes current slide (saving to active period folder if inked).
+     * - Carries current background color, but resets one-time GRAPH mode back to PLAIN
+     *   and re-enables pan/zoom + saved multi-finger preference on the new slide.
+     */
     private void advanceToFreshSlide() {
         stopPeriodicTimer();
         SlideData prevSnap = boardView.snapshotCurrentSlide();
         int bg = prevSnap != null ? prevSnap.backgroundColor : SlideData.DEFAULT_BG_COLOR;
         boolean grid = prevSnap != null ? prevSnap.gridEnabled : AppPrefs.isGridEnabled(this);
+        CanvasPattern nextPat = CanvasPattern.PLAIN;
+        if (prevSnap != null && prevSnap.pattern != null && prevSnap.pattern != CanvasPattern.GRAPH) {
+            nextPat = prevSnap.pattern;
+        }
 
         if (prevSnap != null && prevSnap.hasVisibleInk()) {
             boolean replaceTs = !prevSnap.isFinalized;
@@ -619,10 +659,12 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
             slideRepo.saveSlideAsync(prevSnap, replaceTs);
         }
 
-        SlideData next = slideRepo.createNewSlide(bg, grid);
+        SlideData next = slideRepo.createNewSlide(bg, grid, nextPat);
         slideMetaList = slideRepo.listAllMeta();
         currentSlideIndex = slideMetaList.size() - 1;
         boardView.setSlide(next);
+        boardView.setMultiFingerMode(AppPrefs.isMultiFingerMode(this));
+        refreshHandModeIcon();
         updatePageCounter();
     }
 
@@ -639,7 +681,13 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
         SlideData target = slideRepo.loadSlide(slideMetaList.get(targetIndex).slideId);
         if (target != null) {
             boardView.setSlide(target);
+            if (target.isStaticGraph()) {
+                boardView.setMultiFingerMode(false);
+            } else {
+                boardView.setMultiFingerMode(AppPrefs.isMultiFingerMode(this));
+            }
         }
+        refreshHandModeIcon();
         updatePageCounter();
     }
 
@@ -662,9 +710,11 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
     }
 
     private void refreshHandModeIcon() {
-        boolean multi = boardView != null && boardView.isMultiFingerMode();
+        boolean graphLocked = boardView != null && boardView.isGraphLocked();
+        boolean multi = !graphLocked && boardView != null && boardView.isMultiFingerMode();
         btnHandMode.setImageResource(multi ? R.drawable.ic_hand_multi : R.drawable.ic_hand_one);
         btnHandMode.setBackgroundResource(multi ? R.drawable.bg_circle_btn_active : R.drawable.bg_circle_btn);
+        btnHandMode.setAlpha(graphLocked ? 0.38f : 1.0f);
     }
 
     // ---------------------------------------------------------
@@ -740,9 +790,6 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
                 .setNegativeButton("Close", null));
     }
 
-    // ---------------------------------------------------------
-    // Generic Mon-Fri Timetable Editor (Rename, Edit Times, + Add Period, Reset)
-    // ---------------------------------------------------------
     private void showChooseDayForTimetableEditor() {
         final String[] days = {"Monday (MON)", "Tuesday (TUE)", "Wednesday (WED)", "Thursday (THU)", "Friday (FRI)"};
         showSafeDialog(new AlertDialog.Builder(this)
@@ -784,7 +831,6 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
                     @Override
                     public void onClick(DialogInterface d, int which) {
                         if (which == daySlots.size()) {
-                            // Append new period after last slot
                             int defaultStart = daySlots.isEmpty() ? 9 * 60 + 30 : daySlots.get(daySlots.size() - 1).endMin;
                             int defaultEnd = Math.min(23 * 60 + 30, defaultStart + 50);
                             PeriodSchedule.Slot added = new PeriodSchedule.Slot(
@@ -915,15 +961,15 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
 
     private void showStorageInfoDialog() {
         String activeDesc = PeriodSchedule.describeCurrentAndNext(this, System.currentTimeMillis());
-        String msg = "Build: LiteBoard_Final_1\n"
+        String msg = "Build: LiteBoard_Final_2\n"
                 + activeDesc + "\n"
-                + "Export Rule: Silent background bundle + Drive upload 15 min after each period ends (zero export alarms/popups).\n"
-                + "Deleted slides & OtherTeacherJunk are included in Drive uploads (uploaded on Mon–Fri working days).\n\n"
-                + "Subject Folders (Subject 1..7 + OtherTeacherJunk):\n  "
+                + "Export Rule: Silent background bundle + Drive upload 15 min after each period ends.\n"
+                + "Quit Safely flushes session pages to period storage & resets reopen canvas to 1/1.\n\n"
+                + "Subject Folders:\n  "
                 + slideRepo.resolveSubjectsRootDir().getAbsolutePath() + "\n\n"
                 + "Final PDFs (<period>_<timestamp>.pdf):\n  "
                 + PdfExporter.resolveFinalPdfsDir(this).getAbsolutePath() + "\n\n"
-                + "Daily .txt Logs (protected File Manager):\n  "
+                + "Daily .txt Logs:\n  "
                 + DailyFileLogger.getTodayLogFile(this).getAbsolutePath();
 
         showSafeDialog(new AlertDialog.Builder(this)

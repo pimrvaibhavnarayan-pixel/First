@@ -9,11 +9,6 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * Metadata-only SQLite queue for FinalPDFs upload tracking and strict duplicate prevention.
- * Stores ONLY file path, slot label, timestamps, SHA-256, retry count, and status.
- * Never stores PDF binary blobs in SQLite.
- */
 public final class ExportLogDb extends SQLiteOpenHelper {
     private static final String DB_NAME = "liteboard_exports.db";
     private static final int DB_VERSION = 3;
@@ -100,22 +95,17 @@ public final class ExportLogDb extends SQLiteOpenHelper {
 
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        if (oldVersion < 2) {
-            createSlidesTable(db);
-        }
+        if (oldVersion < 2) createSlidesTable(db);
         if (oldVersion < 3) {
             try {
                 db.execSQL("ALTER TABLE " + TABLE + " ADD COLUMN slot_key TEXT NOT NULL DEFAULT '';");
                 db.execSQL("CREATE INDEX IF NOT EXISTS idx_export_slot ON " + TABLE + "(slot_key);");
-            } catch (Throwable ignored) {
-            }
-            // Upgrade any old JUNK_LOCAL_ONLY entries so nothing is skipped from Drive upload
+            } catch (Throwable ignored) {}
             try {
                 ContentValues cv = new ContentValues();
                 cv.put("upload_status", STATUS_PENDING);
                 db.update(TABLE, cv, "upload_status=?", new String[]{"JUNK_LOCAL_ONLY"});
-            } catch (Throwable ignored) {
-            }
+            } catch (Throwable ignored) {}
         }
     }
 
@@ -134,11 +124,8 @@ public final class ExportLogDb extends SQLiteOpenHelper {
         try (Cursor c = getReadableDatabase().rawQuery(
                 "SELECT last_mod_ms FROM " + TABLE_SLIDES + " WHERE file_path=? LIMIT 1",
                 new String[]{filePath})) {
-            if (c.moveToFirst()) {
-                return c.getLong(0) >= lastModMs;
-            }
-        } catch (Throwable ignored) {
-        }
+            if (c.moveToFirst()) return c.getLong(0) >= lastModMs;
+        } catch (Throwable ignored) {}
         return false;
     }
 
@@ -149,8 +136,7 @@ public final class ExportLogDb extends SQLiteOpenHelper {
             long now = System.currentTimeMillis();
             db.beginTransaction();
             try {
-                for (int i = 0; i < files.size(); i++) {
-                    File f = files.get(i);
+                for (File f : files) {
                     ContentValues cv = new ContentValues();
                     cv.put("file_path", f.getAbsolutePath());
                     cv.put("last_mod_ms", f.lastModified());
@@ -161,8 +147,7 @@ public final class ExportLogDb extends SQLiteOpenHelper {
             } finally {
                 db.endTransaction();
             }
-        } catch (Throwable ignored) {
-        }
+        } catch (Throwable ignored) {}
     }
 
     public synchronized boolean isUploadedSha(String sha256) {
@@ -215,11 +200,8 @@ public final class ExportLogDb extends SQLiteOpenHelper {
                         + "FROM " + TABLE
                         + " WHERE (upload_status=? OR upload_status=?) AND retry_count < ? ORDER BY created_at ASC",
                 new String[]{STATUS_PENDING, STATUS_FAILED, Integer.toString(maxRetries)})) {
-            while (c.moveToNext()) {
-                out.add(readCursor(c));
-            }
-        } catch (Throwable ignored) {
-        }
+            while (c.moveToNext()) out.add(readCursor(c));
+        } catch (Throwable ignored) {}
         return out;
     }
 
@@ -240,8 +222,7 @@ public final class ExportLogDb extends SQLiteOpenHelper {
             cv.put("last_error", "");
             cv.put("uploaded_at", System.currentTimeMillis());
             getWritableDatabase().update(TABLE, cv, "_id=?", new String[]{Long.toString(id)});
-        } catch (Throwable ignored) {
-        }
+        } catch (Throwable ignored) {}
     }
 
     public synchronized void markFailed(long id, int nextRetryCount, String error) {
@@ -251,8 +232,7 @@ public final class ExportLogDb extends SQLiteOpenHelper {
             cv.put("retry_count", nextRetryCount);
             cv.put("last_error", error != null ? error : "Upload error");
             getWritableDatabase().update(TABLE, cv, "_id=?", new String[]{Long.toString(id)});
-        } catch (Throwable ignored) {
-        }
+        } catch (Throwable ignored) {}
     }
 
     public synchronized void promoteLocalAndFailedToPending() {
@@ -262,24 +242,12 @@ public final class ExportLogDb extends SQLiteOpenHelper {
             cv.put("retry_count", 0);
             getWritableDatabase().update(TABLE, cv, "upload_status=? OR upload_status=?",
                     new String[]{STATUS_FAILED, STATUS_LOCAL_ONLY});
-        } catch (Throwable ignored) {
-        }
+        } catch (Throwable ignored) {}
     }
 
     private static LogEntry readCursor(Cursor c) {
-        return new LogEntry(
-                c.getLong(0),
-                c.getString(1),
-                c.getString(2),
-                c.getString(3),
-                c.getString(4),
-                c.getInt(5),
-                c.getString(6),
-                c.getLong(7),
-                c.getString(8),
-                c.getInt(9),
-                c.getString(10),
-                c.getLong(11)
-        );
+        return new LogEntry(c.getLong(0), c.getString(1), c.getString(2), c.getString(3),
+                c.getString(4), c.getInt(5), c.getString(6), c.getLong(7),
+                c.getString(8), c.getInt(9), c.getString(10), c.getLong(11));
     }
 }

@@ -6,10 +6,12 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.pdf.PdfDocument;
 import android.os.Environment;
+import com.classroom.liteboard.model.CanvasPattern;
 import com.classroom.liteboard.model.SlideData;
 import com.classroom.liteboard.model.Stroke;
 import com.classroom.liteboard.schedule.PeriodSchedule;
 import com.classroom.liteboard.storage.SlideRepository;
+import com.classroom.liteboard.ui.PatternRenderer;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -21,9 +23,8 @@ import java.util.Locale;
 
 /**
  * Streams one saved vector .slb slide at a time into Android's PdfDocument.
- * - Unified PDF output path: /sdcard/SensesNotes/FinalPDFs/ (no PDF storage in parent/subject folders).
- * - Filename format: <period>_<timestamp>.pdf where <timestamp> is the PDF creation timestamp.
- * - Includes deleted_*.slb recovery snapshots so deleted notes are never skipped.
+ * Renders each slide's background color, pattern (PLAIN / RULED / GRAPH / DOT_GRID),
+ * and ink strokes in chronological order into /sdcard/SensesNotes/FinalPDFs/<period>_<timestamp>.pdf.
  */
 public final class PdfExporter {
     public static final float VIRTUAL_W = 1920f;
@@ -79,6 +80,7 @@ public final class PdfExporter {
             return null;
         }
 
+        float density = Math.max(1f, context.getResources().getDisplayMetrics().density);
         PdfDocument doc = new PdfDocument();
         List<File> includedFiles = new ArrayList<>();
         Paint bgPaint = new Paint();
@@ -110,7 +112,11 @@ public final class PdfExporter {
                 bgPaint.setColor(slide.backgroundColor);
                 canvas.drawRect(0f, 0f, VIRTUAL_W, VIRTUAL_H, bgPaint);
 
-                if (slide.gridEnabled) {
+                CanvasPattern pat = slide.pattern != null ? slide.pattern : CanvasPattern.PLAIN;
+                if (pat != CanvasPattern.PLAIN) {
+                    PatternRenderer.drawPattern(canvas, (int) VIRTUAL_W, (int) VIRTUAL_H,
+                            density, slide.backgroundColor, pat);
+                } else if (slide.gridEnabled) {
                     float step = 60f;
                     for (float x = step; x < VIRTUAL_W; x += step) {
                         canvas.drawLine(x, 0f, x, VIRTUAL_H, gridPaint);

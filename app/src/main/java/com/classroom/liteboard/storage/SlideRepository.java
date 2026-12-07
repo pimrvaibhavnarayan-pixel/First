@@ -2,6 +2,7 @@ package com.classroom.liteboard.storage;
 
 import android.content.Context;
 import android.os.Environment;
+import com.classroom.liteboard.model.CanvasPattern;
 import com.classroom.liteboard.model.SlideData;
 import com.classroom.liteboard.model.Stroke;
 import com.classroom.liteboard.schedule.PeriodSchedule;
@@ -34,24 +35,18 @@ import java.util.concurrent.TimeUnit;
 /**
  * Subject-folder native slide persistence (.slb) with atomic writes (.tmp -> rename).
  *
- * Key rules implemented:
- * - Fixed Subject folders under /sdcard/SensesNotes/Subjects/:
- *     Subject 1/, Subject 2/, ..., Subject 7/, custom subject folders, and OtherTeacherJunk/
- *   (no new folder created each day; every day's notes for a subject live in its folder).
- * - Live active-slot routing: for non-finalized slides, ALWAYS checks the current IST clock
- *   at save time and saves into the CURRENTLY RUNNING period's subject folder — never back into
- *   a period that already ended during its 15-minute export cool-down.
- * - Frozen completed period files: if a previous period already ended while the teacher kept
- *   writing on the same slide, the old .slb inside the finished period stays frozen and untouched;
- *   new strokes save into a new timestamped .slb inside the currently active period's folder.
- * - NO SAVES break window: skips writing new slides to disk during NO SAVES slots.
- * - Editing an earlier (finalized) slide: per-stroke atomic overwrite keeping original filename/timestamp.
- * - Trash protection: saves deleted_<timestamp>_<slideId>.slb (never empty files), included in PDF & Drive upload.
+ * LiteBoard_Final_2 updates:
+ * - Persists per-slide CanvasPattern (PLAIN, RULED, GRAPH, DOT_GRID) so mixed-pattern slides
+ *   render accurately both on-board and in exported PDFs.
+ * - Separates active UI session slides (cleared on "Quit Safely" so next launch opens at 1/1
+ *   with a single blank PLAIN slide) from persistent period/subject folder files (never deleted
+ *   or overwritten on Quit Safely; appended in chronological order for 15-min post-period PDF export).
  */
 public final class SlideRepository {
-    private static final int MAGIC = 0x534C4232;
+    private static final int MAGIC = 0x534C4233;
+    private static final int MAGIC_V2 = 0x534C4232;
     private static final int MAGIC_V1 = 0x534C4231;
-    private static final int FORMAT_VERSION = 2;
+    private static final int FORMAT_VERSION = 3;
 
     private static volatile SlideRepository instance;
 
@@ -67,6 +62,7 @@ public final class SlideRepository {
         public int pageNumber;
         public int backgroundColor;
         public boolean gridEnabled;
+        public CanvasPattern pattern;
         public long createdAtMs;
         public long updatedAtMs;
         public long exportedAtMs;
@@ -76,12 +72,13 @@ public final class SlideRepository {
         public boolean isFinalized;
 
         public SlideMeta(String slideId, int pageNumber, int backgroundColor, boolean gridEnabled,
-                         long createdAtMs, long updatedAtMs, long exportedAtMs, boolean hasInk,
-                         String periodFolder, String savedFileName, boolean isFinalized) {
+                         CanvasPattern pattern, long createdAtMs, long updatedAtMs, long exportedAtMs,
+                         boolean hasInk, String periodFolder, String savedFileName, boolean isFinalized) {
             this.slideId = slideId;
             this.pageNumber = pageNumber;
             this.backgroundColor = backgroundColor;
             this.gridEnabled = gridEnabled;
+            this.pattern = pattern != null ? pattern : CanvasPattern.PLAIN;
             this.createdAtMs = createdAtMs;
             this.updatedAtMs = updatedAtMs;
             this.exportedAtMs = exportedAtMs;
@@ -106,7 +103,7 @@ public final class SlideRepository {
 
     private SlideRepository(Context appContext) {
         this.appContext = appContext;
-        this.internalMetaDir = new File(appContext.getFilesDir(), "slides_v3");
+        this.internalMetaDir = new File(appContext.getFilesDir(), "slides_v4");
         if (!internalMetaDir.exists()) {
             internalMetaDir.mkdirs();
         }
@@ -163,16 +160,29 @@ public final class SlideRepository {
         }
     }
 
-    public SlideData createNewSlide(int backgroundColor, boolean gridEnabled) {
+    /**
+     * Clears the active UI session slide list so reopening after "Quit Safely" starts
+     * cleanly at 1/1 with a blank PLAIN slide while keeping all persisted .slb files in
+     * their period/subject folders intact for chronological PDF bundling.
+     */
+    public void clearActiveSessionUiState() {
+        synchronized (lock) {
+            metaMap.clear();
+            persistIndexLocked();
+        }
+    }
+
+    public SlideData createNewSlide(int backgroundColor, boolean gridEnabled, CanvasPattern pattern) {
         synchronized (lock) {
             long now = System.currentTimeMillis();
             int nextPage = metaMap.size() + 1;
             String id = String.format(Locale.US, "s_%04d_%d", nextPage, now);
             PeriodSchedule.ResolvedSlot active = PeriodSchedule.resolveActiveSlot(appContext, now);
             String folder = active.isNoSave ? PeriodSchedule.FOLDER_JUNK : active.folderName;
-            SlideData slide = new SlideData(id, nextPage, backgroundColor, gridEnabled, folder, now);
+            CanvasPattern safePat = pattern != null ? pattern : CanvasPattern.PLAIN;
+            SlideData slide = new SlideData(id, nextPage, backgroundColor, gridEnabled, safePat, folder, now);
             SlideMeta meta = new SlideMeta(id, nextPage, backgroundColor, gridEnabled,
-                    now, now, 0L, false, folder, "", false);
+                    safePat, now, now, 0L, false, folder, "", false);
             metaMap.put(id, meta);
             persistIndexLocked();
             return slide;
@@ -215,27 +225,22 @@ public final class SlideRepository {
             boolean shouldDeleteOld = false;
 
             if (alreadyFinalized && oldFileName != null && !oldFileName.isEmpty()) {
-                // Rule 4 / 8.3: Editing an earlier finalized slide keeps original folder, filename & timestamp
                 targetFolder = (oldFolder != null && !oldFolder.isEmpty()) ? oldFolder : PeriodSchedule.FOLDER_JUNK;
                 targetFileName = oldFileName;
             } else {
-                // Rule 5: Check CURRENT clock time against schedule -> route ONLY to currently running period!
                 long nowMs = System.currentTimeMillis();
                 PeriodSchedule.ResolvedSlot active = PeriodSchedule.resolveActiveSlot(appContext, nowMs);
                 if (active.isNoSave) {
-                    // During NO SAVES break window, do NOT save new strokes into any subject folder
                     return oldFileName != null ? oldFileName : "";
                 }
                 targetFolder = active.folderName;
 
-                // Check if oldFileName belonged to a PREVIOUS completed period (now frozen!)
                 boolean oldBelongsToFrozenPastPeriod = false;
                 if (oldFileName != null && !oldFileName.isEmpty()) {
                     if (!targetFolder.equals(oldFolder)) {
                         oldBelongsToFrozenPastPeriod = true;
                     } else if (active.slot != null) {
                         long oldTs = parseTimestampFromFilename(oldFileName, 0L);
-                        // Compute active slot start on today's IST calendar
                         java.util.Calendar cal = java.util.Calendar.getInstance(PeriodSchedule.IST);
                         cal.setTimeInMillis(nowMs);
                         cal.set(java.util.Calendar.HOUR_OF_DAY, 0);
@@ -250,7 +255,6 @@ public final class SlideRepository {
                 }
 
                 if (oldBelongsToFrozenPastPeriod) {
-                    // Leave the completed period's .slb frozen and untouched; write a fresh file for the new period
                     targetFileName = PeriodSchedule.formatFileTimestamp(nowMs) + "_" + snapshot.slideId + ".slb";
                     shouldDeleteOld = false;
                 } else if (!replaceTimestampForNewSlide && oldFileName != null && !oldFileName.isEmpty()) {
@@ -280,12 +284,14 @@ public final class SlideRepository {
                     ? Math.max(existing.exportedAtMs, snapshot.exportedAtMs)
                     : snapshot.exportedAtMs;
             boolean finalFlag = alreadyFinalized || snapshot.isFinalized;
+            CanvasPattern pat = snapshot.pattern != null ? snapshot.pattern : CanvasPattern.PLAIN;
 
             SlideMeta updated = new SlideMeta(
                     snapshot.slideId,
                     snapshot.pageNumber,
                     snapshot.backgroundColor,
                     snapshot.gridEnabled,
+                    pat,
                     snapshot.createdAtMs,
                     snapshot.updatedAtMs,
                     preservedExported,
@@ -303,11 +309,6 @@ public final class SlideRepository {
         }
     }
 
-    /**
-     * Non-destructive Trash/Clear snapshot:
-     * - Saves non-empty slide as deleted_<timestamp>_<slideId>.slb (never creates empty files).
-     * - Included in period PDF & Google Drive uploads (never skipped).
-     */
     public void saveDeletedSnapshotAsync(final SlideData snapshot) {
         if (snapshot == null || !snapshot.hasVisibleInk()) return;
         try {
@@ -334,7 +335,6 @@ public final class SlideRepository {
             if (existing != null && existing.isFinalized && existing.periodFolder != null && !existing.periodFolder.isEmpty()) {
                 folder = existing.periodFolder;
             } else if (active.isNoSave) {
-                // Even if cleared during NO SAVES, preserve non-empty notes into existing folder or OtherTeacherJunk
                 folder = (existing != null && existing.periodFolder != null && !existing.periodFolder.isEmpty())
                         ? existing.periodFolder : PeriodSchedule.FOLDER_JUNK;
             } else {
@@ -345,8 +345,6 @@ public final class SlideRepository {
             String oldFileName = existing != null ? existing.savedFileName : snapshot.savedFileName;
             String oldFolder = existing != null ? existing.periodFolder : snapshot.periodFolder;
 
-            // Preserve original file timestamp if deleting an already-saved file inside same folder
-            // so it remains inside its original period window for PDF bundling!
             long tsForName = nowMs;
             if (oldFileName != null && !oldFileName.isEmpty() && folder.equals(oldFolder)) {
                 tsForName = parseTimestampFromFilename(oldFileName, nowMs);
@@ -396,10 +394,6 @@ public final class SlideRepository {
         }
     }
 
-    /**
-     * Scans a Subject folder for all .slb files (INCLUDING deleted_*.slb) whose created filename
-     * timestamp falls within [windowStartMs, windowEndMs], ordered chronologically.
-     */
     public List<File> listSubjectFilesForWindow(String subjectFolder, long windowStartMs, long windowEndMs) {
         synchronized (lock) {
             File dir = getSubjectDir(subjectFolder);
@@ -420,10 +414,6 @@ public final class SlideRepository {
         }
     }
 
-    /**
-     * Lists all unexported .slb files (INCLUDING deleted_*.slb) in OtherTeacherJunk/
-     * whose timestamp is older than cutoffMs (e.g., before today's start or 15 min old).
-     */
     public List<File> listUnexportedJunkFiles(ExportLogDb exportedTracker, long maxTimestampMs) {
         synchronized (lock) {
             List<File> out = new ArrayList<>();
@@ -452,12 +442,16 @@ public final class SlideRepository {
         try (DataInputStream dis = new DataInputStream(new BufferedInputStream(new FileInputStream(file), 16384))) {
             int magic = dis.readInt();
             int ver = dis.readInt();
-            if ((magic != MAGIC && magic != MAGIC_V1) || (ver != FORMAT_VERSION && ver != 1)) {
+            if (magic != MAGIC && magic != MAGIC_V2 && magic != MAGIC_V1) {
                 return null;
             }
             int pageNum = dis.readInt();
             int bg = dis.readInt();
             boolean grid = dis.readBoolean();
+            CanvasPattern pat = CanvasPattern.PLAIN;
+            if (magic == MAGIC || ver >= 3) {
+                pat = CanvasPattern.fromCode(dis.readInt());
+            }
             long created = dis.readLong();
             long updated = dis.readLong();
             long exported = dis.readLong();
@@ -465,7 +459,7 @@ public final class SlideRepository {
             if (strokeCount < 0 || strokeCount > SlideData.MAX_STROKES_PER_SLIDE) {
                 return null;
             }
-            SlideData slide = new SlideData(fallbackId, pageNum, bg, grid, subjectFolder, created);
+            SlideData slide = new SlideData(fallbackId, pageNum, bg, grid, pat, subjectFolder, created);
             slide.updatedAtMs = updated;
             slide.exportedAtMs = exported;
             slide.savedFileName = fileName;
@@ -508,6 +502,7 @@ public final class SlideRepository {
             dos.writeInt(snapshot.pageNumber);
             dos.writeInt(snapshot.backgroundColor);
             dos.writeBoolean(snapshot.gridEnabled);
+            dos.writeInt(snapshot.pattern != null ? snapshot.pattern.code : CanvasPattern.PLAIN.code);
             dos.writeLong(snapshot.createdAtMs);
             dos.writeLong(snapshot.updatedAtMs);
             dos.writeLong(snapshot.exportedAtMs);
@@ -569,7 +564,7 @@ public final class SlideRepository {
     private static SlideData fallbackEmptySlide(SlideMeta meta) {
         if (meta == null) return null;
         SlideData empty = new SlideData(meta.slideId, meta.pageNumber, meta.backgroundColor,
-                meta.gridEnabled, meta.periodFolder, meta.createdAtMs);
+                meta.gridEnabled, meta.pattern, meta.periodFolder, meta.createdAtMs);
         empty.updatedAtMs = meta.updatedAtMs;
         empty.exportedAtMs = meta.exportedAtMs;
         empty.savedFileName = meta.savedFileName;
@@ -597,18 +592,25 @@ public final class SlideRepository {
                     try {
                         String[] p = line.split("\t", -1);
                         if (p.length < 11) continue;
+                        CanvasPattern pat = CanvasPattern.PLAIN;
+                        int idxOffset = 0;
+                        if (p.length >= 12) {
+                            pat = CanvasPattern.fromCode(Integer.parseInt(p[4]));
+                            idxOffset = 1;
+                        }
                         SlideMeta m = new SlideMeta(
                                 p[0],
                                 Integer.parseInt(p[1]),
                                 Integer.parseInt(p[2]),
                                 "1".equals(p[3]),
-                                Long.parseLong(p[4]),
-                                Long.parseLong(p[5]),
-                                Long.parseLong(p[6]),
-                                "1".equals(p[7]),
-                                p[8],
-                                p[9],
-                                "1".equals(p[10])
+                                pat,
+                                Long.parseLong(p[4 + idxOffset]),
+                                Long.parseLong(p[5 + idxOffset]),
+                                Long.parseLong(p[6 + idxOffset]),
+                                "1".equals(p[7 + idxOffset]),
+                                p[8 + idxOffset],
+                                p[9 + idxOffset],
+                                "1".equals(p[10 + idxOffset])
                         );
                         metaMap.put(m.slideId, m);
                     } catch (Throwable ignoredLine) {
@@ -627,6 +629,7 @@ public final class SlideRepository {
                 bw.write(Integer.toString(m.pageNumber)); bw.write('\t');
                 bw.write(Integer.toString(m.backgroundColor)); bw.write('\t');
                 bw.write(m.gridEnabled ? "1" : "0"); bw.write('\t');
+                bw.write(Integer.toString(m.pattern != null ? m.pattern.code : CanvasPattern.PLAIN.code)); bw.write('\t');
                 bw.write(Long.toString(m.createdAtMs)); bw.write('\t');
                 bw.write(Long.toString(m.updatedAtMs)); bw.write('\t');
                 bw.write(Long.toString(m.exportedAtMs)); bw.write('\t');

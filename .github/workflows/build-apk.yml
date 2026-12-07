@@ -1,4 +1,4 @@
-name: Build Signed LiteBoard_Final_1 APK
+name: Build Signed LiteBoard_Final_2 APK
 
 on:
   push:
@@ -36,7 +36,6 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "Using persistent release keystore from GitHub Secrets."
             echo "$KEYSTORE_BASE64" | base64 -d > "$GITHUB_WORKSPACE/release.keystore"
             echo "RELEASE_STORE_FILE=$GITHUB_WORKSPACE/release.keystore" >> "$GITHUB_ENV"
             echo "RELEASE_STORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
@@ -77,7 +76,7 @@ jobs:
       - name: Upload signed APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: LiteBoard_Final_1
+          name: LiteBoard_Final_2
           path: |
             dist/LiteBoard.apk
             dist/LiteBoard.apk.sha256

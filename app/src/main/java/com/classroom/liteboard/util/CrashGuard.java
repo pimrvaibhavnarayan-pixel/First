@@ -13,13 +13,8 @@ import java.util.Date;
 import java.util.Locale;
 import java.util.TimeZone;
 
-/**
- * Last-resort uncaught exception handler: atomically saves active slide into the currently
- * running period's subject folder (if not NO SAVES) and records stack trace to crash_log.txt.
- */
 public final class CrashGuard {
     private static volatile boolean installed = false;
-
     private CrashGuard() {}
 
     public static void install(final Context context) {
@@ -39,11 +34,9 @@ public final class CrashGuard {
                             SlideRepository.getInstance(appCtx).saveSlideBlocking(live, !live.isFinalized);
                         }
                     }
-                } catch (Throwable ignored) {
-                }
+                } catch (Throwable ignored) {}
                 try {
-                    File logDir = DailyFileLogger.resolveLogsDir(appCtx);
-                    File crashFile = new File(logDir, "crash_log.txt");
+                    File crashFile = new File(DailyFileLogger.resolveLogsDir(appCtx), "crash_log.txt");
                     SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss 'IST'", Locale.US);
                     sdf.setTimeZone(TimeZone.getTimeZone("Asia/Kolkata"));
                     try (PrintWriter pw = new PrintWriter(new FileWriter(crashFile, true))) {
@@ -52,11 +45,8 @@ public final class CrashGuard {
                         pw.println();
                         pw.flush();
                     }
-                } catch (Throwable ignored) {
-                }
-                if (previous != null) {
-                    previous.uncaughtException(t, e);
-                }
+                } catch (Throwable ignored) {}
+                if (previous != null) previous.uncaughtException(t, e);
             }
         });
     }

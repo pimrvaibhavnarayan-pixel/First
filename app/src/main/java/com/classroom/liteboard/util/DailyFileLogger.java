@@ -13,10 +13,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
 
-/**
- * Compact daily operational .txt logs written to /sdcard/SensesNotes/Logs/YYYY-MM-DD_log.txt.
- * Never shown in student-accessible UI; rotates out logs older than 14 days.
- */
 public final class DailyFileLogger {
     private static final TimeZone IST = TimeZone.getTimeZone("Asia/Kolkata");
     private static final long RETENTION_MS = 14L * 24L * 3600_000L;
@@ -36,13 +32,9 @@ public final class DailyFileLogger {
 
     public static File resolveLogsDir(Context context) {
         File publicDir = new File(Environment.getExternalStorageDirectory(), "SensesNotes/Logs");
-        if (canWriteDir(publicDir)) {
-            return publicDir;
-        }
+        if (canWriteDir(publicDir)) return publicDir;
         File appDir = new File(context.getApplicationContext().getExternalFilesDir(null), "SensesNotes/Logs");
-        if (!appDir.exists()) {
-            appDir.mkdirs();
-        }
+        if (!appDir.exists()) appDir.mkdirs();
         return appDir;
     }
 
@@ -57,13 +49,9 @@ public final class DailyFileLogger {
         final Context appCtx = context.getApplicationContext();
         try {
             LOG_EXEC.execute(new Runnable() {
-                @Override
-                public void run() {
-                    writeLineBlocking(appCtx, period, pdfName, status, errorType);
-                }
+                @Override public void run() { writeLineBlocking(appCtx, period, pdfName, status, errorType); }
             });
-        } catch (Throwable ignored) {
-        }
+        } catch (Throwable ignored) {}
     }
 
     public static synchronized void writeLineBlocking(Context appCtx, String period, String pdfName,
@@ -71,7 +59,6 @@ public final class DailyFileLogger {
         try {
             File dir = resolveLogsDir(appCtx);
             pruneOldLogs(dir);
-
             Date now = new Date();
             SimpleDateFormat dayFmt = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
             dayFmt.setTimeZone(IST);
@@ -85,16 +72,13 @@ public final class DailyFileLogger {
             String f = sanitize(pdfName);
             String s = sanitize(status);
             String e = sanitize(errorType);
-
-            String line = tsFmt.format(now) + " | " + p + " | " + f + " | " + s
-                    + (e.isEmpty() ? "" : " | " + e);
+            String line = tsFmt.format(now) + " | " + p + " | " + f + " | " + s + (e.isEmpty() ? "" : " | " + e);
 
             try (PrintWriter pw = new PrintWriter(new FileWriter(logFile, append))) {
                 pw.println(line);
                 pw.flush();
             }
-        } catch (Throwable ignored) {
-        }
+        } catch (Throwable ignored) {}
     }
 
     private static void pruneOldLogs(File dir) {
@@ -102,14 +86,12 @@ public final class DailyFileLogger {
             File[] files = dir.listFiles();
             if (files == null) return;
             long cutoff = System.currentTimeMillis() - RETENTION_MS;
-            for (int i = 0; i < files.length; i++) {
-                File f = files[i];
+            for (File f : files) {
                 if (f.isFile() && f.getName().endsWith("_log.txt") && f.lastModified() < cutoff) {
                     f.delete();
                 }
             }
-        } catch (Throwable ignored) {
-        }
+        } catch (Throwable ignored) {}
     }
 
     private static String sanitize(String s) {

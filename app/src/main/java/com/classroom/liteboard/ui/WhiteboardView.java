@@ -11,6 +11,7 @@ import android.util.SparseArray;
 import android.view.MotionEvent;
 import android.view.View;
 import com.classroom.liteboard.export.PdfExporter;
+import com.classroom.liteboard.model.CanvasPattern;
 import com.classroom.liteboard.model.SlideData;
 import com.classroom.liteboard.model.Stroke;
 import com.classroom.liteboard.util.AppPrefs;
@@ -20,19 +21,14 @@ import java.util.Deque;
 import java.util.List;
 
 /**
- * LiteBoard_Final_1 Crash-Hardened, Ultra-Low-RAM Vector Whiteboard Surface.
+ * LiteBoard_Final_2 Crash-Hardened, Ultra-Low-RAM Vector Whiteboard Surface.
  *
- * Key upgrades in LiteBoard_Final_1:
- * - STATIC FULL-SCREEN GRID LINES: grid lines are rendered in screen/viewport space and NEVER
- *   move, scale, or shrink into a corner during zoom-in, zoom-out, or two-finger panning.
- * - Hybrid Rendering: at default 1.0x unpanned view, uses a single reused RGB_565 backing
- *   bitmap (~4.1 MB max) for O(1) 60fps ink commits. Whenever zoomed or panned (zoomScale != 1
- *   or pan != 0), renders crisp cached vector Paths with AABB viewport frustum culling so ink
- *   is razor-sharp on zoom-in and never clips to a top-left box on zoom-out.
- * - 7-Stroke Chunk Tracking: notifies MainActivity every 7th stroke; Undo resets chunk progress
- *   back to 0 so the next stroke starts at 1 of 7.
- * - Ink-only Square Area Eraser (thin transparent outline, 3 sizes) + Stroke Eraser + Smart Palm Erase.
- * - 1-Finger (write + standard pinch-zoom + directional 2-finger pan) vs. 3-Finger simultaneous writing.
+ * Updates in LiteBoard_Final_2:
+ * - Procedural per-slide patterns (PLAIN, RULED, GRAPH, DOT_GRID) rendered via PatternRenderer
+ *   with zero Bitmap or BitmapShader allocations.
+ * - Static non-pannable GRAPH mode: locks pan & zoom (1.0x scale, 0,0 offset) whenever the
+ *   active slide has CanvasPattern.GRAPH so the centered 4-quadrant graph, double-headed arrows,
+ *   and unlabeled axis ticks stay locked and strokes never drift off the axes.
  */
 public final class WhiteboardView extends View {
     public static final int TOOL_THIN_PEN = 0;
@@ -44,7 +40,6 @@ public final class WhiteboardView extends View {
     private static final int MAX_UNDO_STEPS = 20;
     private static final int MAX_SIMULTANEOUS_POINTERS = 3;
 
-    // Conservative palm detection thresholds (never triggered by a single fingertip/stylus)
     private static final float PALM_TOUCH_MAJOR_THRESHOLD = 105f;
     private static final float PALM_TOUCH_MINOR_THRESHOLD = 85f;
     private static final float PALM_SIZE_THRESHOLD = 0.45f;
@@ -58,6 +53,7 @@ public final class WhiteboardView extends View {
     }
 
     private final Object strokeLock = new Object();
+    private final float density;
     private SlideData currentSlide;
     private Bitmap backingBitmap;
     private Canvas backingCanvas;
@@ -110,6 +106,7 @@ public final class WhiteboardView extends View {
 
     public WhiteboardView(Context context) {
         super(context);
+        this.density = Math.max(1f, context.getResources().getDisplayMetrics().density);
         gridPaint.setColor(0x16FFFFFF);
         gridPaint.setStrokeWidth(1.5f);
 
@@ -117,7 +114,6 @@ public final class WhiteboardView extends View {
         activePaint.setStrokeCap(Paint.Cap.ROUND);
         activePaint.setStrokeJoin(Paint.Join.ROUND);
 
-        float density = Math.max(1f, context.getResources().getDisplayMetrics().density);
         eraserOutlinePaint.setStyle(Paint.Style.STROKE);
         eraserOutlinePaint.setColor(0xB8FFFFFF);
         eraserOutlinePaint.setStrokeWidth(1.5f * density);
@@ -128,6 +124,12 @@ public final class WhiteboardView extends View {
 
     public void setOnCanvasChangedListener(OnCanvasChangedListener listener) {
         this.changeListener = listener;
+    }
+
+    public boolean isGraphLocked() {
+        synchronized (strokeLock) {
+            return currentSlide != null && currentSlide.isStaticGraph();
+        }
     }
 
     public void setSlide(SlideData slide) {
@@ -195,6 +197,11 @@ public final class WhiteboardView extends View {
 
     public void setMultiFingerMode(boolean enabled) {
         synchronized (strokeLock) {
+            if (currentSlide != null && currentSlide.isStaticGraph()) {
+                this.multiFingerMode = false;
+                this.gestureIsPanZoom = false;
+                return;
+            }
             this.multiFingerMode = enabled;
             if (enabled) {
                 this.gestureIsPanZoom = false;
@@ -211,6 +218,7 @@ public final class WhiteboardView extends View {
             this.zoomScale = 1.0f;
             this.panX = 0f;
             this.panY = 0f;
+            this.gestureIsPanZoom = false;
         }
         redrawAllToBacking();
         invalidate();
@@ -239,12 +247,22 @@ public final class WhiteboardView extends View {
 
     public float getEraserSize() { return areaEraserSize; }
 
-    public void setBackgroundColorAndGrid(int color, boolean gridEnabled) {
+    public void setBackgroundStyle(int color, boolean gridEnabled, CanvasPattern pattern) {
         synchronized (strokeLock) {
             if (currentSlide == null) return;
+            CanvasPattern safePat = pattern != null ? pattern : CanvasPattern.PLAIN;
             currentSlide.backgroundColor = color;
             currentSlide.gridEnabled = gridEnabled;
+            currentSlide.pattern = safePat;
             currentSlide.updatedAtMs = System.currentTimeMillis();
+            if (safePat == CanvasPattern.GRAPH) {
+                // Static non-pannable graph locks view matrix to (1.0x, 0, 0)
+                this.zoomScale = 1.0f;
+                this.panX = 0f;
+                this.panY = 0f;
+                this.gestureIsPanZoom = false;
+                this.multiFingerMode = false;
+            }
         }
         redrawAllToBacking();
         invalidate();
@@ -262,10 +280,6 @@ public final class WhiteboardView extends View {
         }
     }
 
-    /**
-     * Undo restores previous stroke state AND resets the 7-stroke chunk counter back to 0
-     * (so the next drawn stroke becomes stroke 1 of 7).
-     */
     public void undo() {
         int count = -1;
         synchronized (strokeLock) {
@@ -275,7 +289,7 @@ public final class WhiteboardView extends View {
             List<Stroke> prev = undoStack.pop();
             currentSlide.strokes.clear();
             currentSlide.strokes.addAll(prev);
-            currentSlide.chunkStrokeCounter = 0; // Reset 7-stroke chunk back to start (1st of 7 next)
+            currentSlide.chunkStrokeCounter = 0;
             currentSlide.updatedAtMs = System.currentTimeMillis();
             count = currentSlide.userStrokeCounter;
         }
@@ -376,18 +390,21 @@ public final class WhiteboardView extends View {
                 && Math.abs(panY) < 0.5f;
     }
 
-    /**
-     * Draws completely STATIC full-screen grid lines in screen space (0..viewW, 0..viewH).
-     * Never moves, shifts, or shrinks during zoom-in, zoom-out, or two-finger pan!
-     */
-    private void drawStaticScreenGrid(Canvas canvas, int viewW, int viewH) {
-        float stepX = Math.max(24f, 60f * baseScaleX);
-        float stepY = Math.max(24f, 60f * baseScaleY);
-        for (float x = stepX; x < viewW; x += stepX) {
-            canvas.drawLine(x, 0f, x, viewH, gridPaint);
-        }
-        for (float y = stepY; y < viewH; y += stepY) {
-            canvas.drawLine(0f, y, viewW, y, gridPaint);
+    private void drawBackgroundAndPattern(Canvas canvas, int viewW, int viewH,
+                                          int bgColor, boolean gridOn, CanvasPattern pattern) {
+        canvas.drawColor(bgColor);
+        CanvasPattern pat = pattern != null ? pattern : CanvasPattern.PLAIN;
+        if (pat != CanvasPattern.PLAIN) {
+            PatternRenderer.drawPattern(canvas, viewW, viewH, density, bgColor, pat);
+        } else if (gridOn) {
+            float stepX = Math.max(24f, 60f * baseScaleX);
+            float stepY = Math.max(24f, 60f * baseScaleY);
+            for (float x = stepX; x < viewW; x += stepX) {
+                canvas.drawLine(x, 0f, x, viewH, gridPaint);
+            }
+            for (float y = stepY; y < viewH; y += stepY) {
+                canvas.drawLine(0f, y, viewW, y, gridPaint);
+            }
         }
     }
 
@@ -399,29 +416,39 @@ public final class WhiteboardView extends View {
 
         int bgColor = SlideData.DEFAULT_BG_COLOR;
         boolean gridOn = true;
+        CanvasPattern pat = CanvasPattern.PLAIN;
         synchronized (strokeLock) {
             if (currentSlide != null) {
                 bgColor = currentSlide.backgroundColor;
                 gridOn = currentSlide.gridEnabled;
+                pat = currentSlide.pattern != null ? currentSlide.pattern : CanvasPattern.PLAIN;
+                if (pat == CanvasPattern.GRAPH) {
+                    zoomScale = 1.0f;
+                    panX = 0f;
+                    panY = 0f;
+                }
             }
         }
-
-        // 1. Always paint full-screen background color
-        canvas.drawColor(bgColor);
 
         boolean defaultView = isDefaultViewTransform();
 
         if (defaultView && backingBitmap != null && !backingBitmap.isRecycled()) {
-            // Fast O(1) path at 1.0x unpanned: backingBitmap already has bg + static grid + committed strokes
             canvas.drawBitmap(backingBitmap, srcRect, dstRect, bitmapPaint);
         } else {
-            // Zoomed or panned view (or bitmap fallback):
-            // A) Draw STATIC full-screen grid lines in untransformed screen space (never moves/shrinks!)
-            if (gridOn) {
-                drawStaticScreenGrid(canvas, viewW, viewH);
+            canvas.drawColor(bgColor);
+            if (pat != CanvasPattern.PLAIN) {
+                PatternRenderer.drawPattern(canvas, viewW, viewH, density, bgColor, pat);
+            } else if (gridOn) {
+                float stepX = Math.max(24f, 60f * baseScaleX);
+                float stepY = Math.max(24f, 60f * baseScaleY);
+                for (float x = stepX; x < viewW; x += stepX) {
+                    canvas.drawLine(x, 0f, x, viewH, gridPaint);
+                }
+                for (float y = stepY; y < viewH; y += stepY) {
+                    canvas.drawLine(0f, y, viewW, y, gridPaint);
+                }
             }
 
-            // B) Draw committed vector strokes in transformed virtual space with AABB viewport culling
             float visMinX = screenToVirtualX(0f) - 100f;
             float visMinY = screenToVirtualY(0f) - 100f;
             float visMaxX = screenToVirtualX(viewW) + 100f;
@@ -447,7 +474,7 @@ public final class WhiteboardView extends View {
             canvas.restore();
         }
 
-        // 2. Draw all active live strokes (1 in 1-finger mode, up to 3 in 3-finger mode)
+        // Active live strokes
         synchronized (strokeLock) {
             if (activeStrokes.size() > 0) {
                 canvas.save();
@@ -464,7 +491,7 @@ public final class WhiteboardView extends View {
             }
         }
 
-        // 3. Draw visible thin transparent square outline while Area Erasing or Palm Erasing
+        // Eraser / palm thin transparent square outline
         if (showEraserOutline) {
             float l = panX + eraserOutlineVirtual.left * baseScaleX * zoomScale;
             float t = panY + eraserOutlineVirtual.top * baseScaleY * zoomScale;
@@ -548,8 +575,16 @@ public final class WhiteboardView extends View {
         if (event == null || getWidth() == 0 || getHeight() == 0) {
             return true;
         }
+        boolean graphLocked;
         synchronized (strokeLock) {
             if (currentSlide == null) return true;
+            graphLocked = currentSlide.isStaticGraph();
+            if (graphLocked) {
+                zoomScale = 1.0f;
+                panX = 0f;
+                panY = 0f;
+                gestureIsPanZoom = false;
+            }
         }
 
         try {
@@ -558,7 +593,6 @@ public final class WhiteboardView extends View {
             int pointerCount = event.getPointerCount();
             if (pointerCount <= 0) return true;
 
-            // 1. Palm/hand erasing works in ANY tool or writing mode
             if (!gestureIsPalmErase && (action == MotionEvent.ACTION_DOWN
                     || action == MotionEvent.ACTION_POINTER_DOWN
                     || action == MotionEvent.ACTION_MOVE)) {
@@ -583,8 +617,8 @@ public final class WhiteboardView extends View {
                 return true;
             }
 
-            // 2. 1-Finger Mode: Standard Pinch-to-Zoom + 2-Finger Directional Pan
-            if (!multiFingerMode && (activeTool == TOOL_THIN_PEN || activeTool == TOOL_THICK_PEN)) {
+            // Pan/zoom is disabled on static Graph slides
+            if (!graphLocked && !multiFingerMode && (activeTool == TOOL_THIN_PEN || activeTool == TOOL_THICK_PEN)) {
                 if (action == MotionEvent.ACTION_POINTER_DOWN && pointerCount == 2) {
                     long dt = System.currentTimeMillis() - firstPointerDownMs;
                     synchronized (strokeLock) {
@@ -612,16 +646,13 @@ public final class WhiteboardView extends View {
                 }
             }
 
-            // 3. Dedicated Eraser tools (Stroke Eraser & Square Area Eraser)
             if (activeTool == TOOL_STROKE_ERASER || activeTool == TOOL_AREA_ERASER) {
                 handleExplicitEraser(event, action);
                 return true;
             }
 
-            // 4. Pen Drawing (1-finger or up to 3-finger simultaneous independent strokes)
-            handlePenDrawing(event, action, actionIndex);
+            handlePenDrawing(event, action, actionIndex, graphLocked);
         } catch (IllegalArgumentException ignoredPointerOob) {
-            // Guards against rare Android OEM MotionEvent pointerIndex race conditions
         }
         return true;
     }
@@ -659,7 +690,6 @@ public final class WhiteboardView extends View {
             panX += (curMidX - prevMidX);
             panY += (curMidY - prevMidY);
 
-            // Standard pinch-zoom: spread apart = zoom IN, pinch together = zoom OUT
             if (prevSpan > 24f && curSpan > 24f) {
                 float spanDiff = Math.abs(curSpan - prevSpan);
                 if (spanDiff > 2.0f) {
@@ -750,8 +780,8 @@ public final class WhiteboardView extends View {
         }
     }
 
-    private void handlePenDrawing(MotionEvent event, int action, int actionIndex) {
-        int maxPointers = multiFingerMode ? MAX_SIMULTANEOUS_POINTERS : 1;
+    private void handlePenDrawing(MotionEvent event, int action, int actionIndex, boolean graphLocked) {
+        int maxPointers = (!graphLocked && multiFingerMode) ? MAX_SIMULTANEOUS_POINTERS : 1;
 
         switch (action) {
             case MotionEvent.ACTION_DOWN: {
@@ -770,7 +800,7 @@ public final class WhiteboardView extends View {
             }
 
             case MotionEvent.ACTION_POINTER_DOWN: {
-                if (!multiFingerMode || actionIndex < 0 || actionIndex >= event.getPointerCount()) return;
+                if (maxPointers <= 1 || actionIndex < 0 || actionIndex >= event.getPointerCount()) return;
                 int pid = event.getPointerId(actionIndex);
                 float vx = screenToVirtualX(event.getX(actionIndex));
                 float vy = screenToVirtualY(event.getY(actionIndex));
@@ -1013,23 +1043,19 @@ public final class WhiteboardView extends View {
     }
 
     private void redrawAllToBacking() {
-        if (backingCanvas == null) return;
+        if (backingCanvas == null || backingBitmap == null || backingBitmap.isRecycled()) return;
         synchronized (strokeLock) {
             if (currentSlide == null) return;
+            int bw = backingBitmap.getWidth();
+            int bh = backingBitmap.getHeight();
+            float bDensity = density * bitmapScaleX;
+            CanvasPattern pat = currentSlide.pattern != null ? currentSlide.pattern : CanvasPattern.PLAIN;
+
+            drawBackgroundAndPattern(backingCanvas, bw, bh, currentSlide.backgroundColor,
+                    currentSlide.gridEnabled, pat);
+
             backingCanvas.save();
             backingCanvas.scale(bitmapScaleX, bitmapScaleY);
-            backingCanvas.drawColor(currentSlide.backgroundColor);
-
-            if (currentSlide.gridEnabled) {
-                float step = 60f;
-                for (float x = step; x < PdfExporter.VIRTUAL_W; x += step) {
-                    backingCanvas.drawLine(x, 0f, x, PdfExporter.VIRTUAL_H, gridPaint);
-                }
-                for (float y = step; y < PdfExporter.VIRTUAL_H; y += step) {
-                    backingCanvas.drawLine(0f, y, PdfExporter.VIRTUAL_W, y, gridPaint);
-                }
-            }
-
             for (int i = 0; i < currentSlide.strokes.size(); i++) {
                 Stroke st = currentSlide.strokes.get(i);
                 if (st == null || st.count == 0) continue;
