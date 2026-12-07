@@ -88,8 +88,7 @@ public final class ExportCoordinator {
             repo.flushPendingIoBlocking(1500L);
 
             long nowMs = System.currentTimeMillis();
-            List<PeriodSchedule.DueExportWindow> dueWindows = PeriodSchedule.listDuePeriodExportWindows(appCtx, nowMs);
-            for (PeriodSchedule.DueExportWindow win : dueWindows) {
+            for (PeriodSchedule.DueExportWindow win : PeriodSchedule.listDuePeriodExportWindows(appCtx, nowMs)) {
                 exportPeriodWindowIfNeeded(appCtx, repo, db, win);
             }
 

@@ -1,13 +1,12 @@
 package com.classroom.liteboard.model;
 
 /**
- * Lightweight per-slide background pattern mode (zero Bitmap / BitmapShader allocations).
- * - PLAIN: standard solid background (with existing grid toggle behavior).
- * - RULED: horizontal lines spaced at ~40dp across the canvas.
- * - GRAPH: static, non-pannable 4-quadrant Cartesian graph centered at (W/2, H/2)
- *   with X/Y axes, double-headed arrows (<----->) at all 4 ends, uniform square grid
- *   radiating from center, and unlabeled perpendicular tick marks (no numbers/text).
- * - DOT_GRID: evenly spaced dots (~32dp interval, ~2dp radius) rendered via drawPoints().
+ * Per-slide background template mode (zero Bitmap / BitmapShader allocations):
+ * - PLAIN: solid background (with optional world-space square Grid overlay).
+ * - RULED: horizontal lines in world space (scales & pans smoothly with ink).
+ * - DOT_GRID: uniform dots in world space (scales & pans smoothly with ink).
+ * - GRAPH: one-time static, non-pannable 4-quadrant Cartesian graph centered at (W/2, H/2)
+ *   with double-headed arrows (<----->) at all 4 axis ends and unlabeled tick marks.
  */
 public enum CanvasPattern {
     PLAIN(0),

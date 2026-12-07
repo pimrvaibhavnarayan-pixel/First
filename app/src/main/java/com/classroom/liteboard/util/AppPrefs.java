@@ -2,6 +2,7 @@ package com.classroom.liteboard.util;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import com.classroom.liteboard.model.SlideData;
 
 public final class AppPrefs {
     private static final String PREFS = "liteboard_prefs";
@@ -12,6 +13,7 @@ public final class AppPrefs {
     private static final String KEY_THICK_WIDTH = "thick_width";
     private static final String KEY_ERASER_SIZE = "eraser_size";
     private static final String KEY_ERASER_STROKE_MODE = "eraser_stroke_mode";
+    private static final String KEY_BG_COLOR = "bg_color";
     private static final String KEY_GRID_ENABLED = "grid_enabled";
     private static final String KEY_MULTI_FINGER = "multi_finger_mode";
     private static final String KEY_CUSTOM_TIMETABLE = "custom_timetable_v1";
@@ -54,6 +56,10 @@ public final class AppPrefs {
         return prefs(ctx).getBoolean(KEY_ERASER_STROKE_MODE, true);
     }
 
+    public static int getBackgroundColor(Context ctx) {
+        return prefs(ctx).getInt(KEY_BG_COLOR, SlideData.DEFAULT_BG_COLOR);
+    }
+
     public static boolean isGridEnabled(Context ctx) {
         return prefs(ctx).getBoolean(KEY_GRID_ENABLED, true);
     }
@@ -74,8 +80,11 @@ public final class AppPrefs {
         prefs(ctx).edit().putBoolean(KEY_ERASER_STROKE_MODE, strokeMode).putFloat(KEY_ERASER_SIZE, size).apply();
     }
 
-    public static void saveGridEnabled(Context ctx, boolean enabled) {
-        prefs(ctx).edit().putBoolean(KEY_GRID_ENABLED, enabled).apply();
+    public static void saveBaseBackground(Context ctx, int bgColor, boolean gridEnabled) {
+        prefs(ctx).edit()
+                .putInt(KEY_BG_COLOR, bgColor)
+                .putBoolean(KEY_GRID_ENABLED, gridEnabled)
+                .apply();
     }
 
     public static void saveMultiFingerMode(Context ctx, boolean enabled) {

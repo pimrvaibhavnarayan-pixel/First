@@ -6,12 +6,11 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.pdf.PdfDocument;
 import android.os.Environment;
-import com.classroom.liteboard.model.CanvasPattern;
 import com.classroom.liteboard.model.SlideData;
 import com.classroom.liteboard.model.Stroke;
 import com.classroom.liteboard.schedule.PeriodSchedule;
 import com.classroom.liteboard.storage.SlideRepository;
-import com.classroom.liteboard.ui.PatternRenderer;
+import com.classroom.liteboard.ui.ProceduralPatternRenderer;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -21,11 +20,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
-/**
- * Streams one saved vector .slb slide at a time into Android's PdfDocument.
- * Renders each slide's background color, pattern (PLAIN / RULED / GRAPH / DOT_GRID),
- * and ink strokes in chronological order into /sdcard/SensesNotes/FinalPDFs/<period>_<timestamp>.pdf.
- */
 public final class PdfExporter {
     public static final float VIRTUAL_W = 1920f;
     public static final float VIRTUAL_H = 1080f;
@@ -49,13 +43,9 @@ public final class PdfExporter {
 
     public static File resolveFinalPdfsDir(Context context) {
         File publicDir = new File(Environment.getExternalStorageDirectory(), "SensesNotes/FinalPDFs");
-        if (canWriteDirectory(publicDir)) {
-            return publicDir;
-        }
+        if (canWriteDirectory(publicDir)) return publicDir;
         File appDir = new File(context.getExternalFilesDir(null), "SensesNotes/FinalPDFs");
-        if (!appDir.exists()) {
-            appDir.mkdirs();
-        }
+        if (!appDir.exists()) appDir.mkdirs();
         return appDir;
     }
 
@@ -76,17 +66,12 @@ public final class PdfExporter {
     public static ExportResult exportSlideFiles(Context context, SlideRepository repo,
                                                 List<File> slideFiles, String subjectFolder,
                                                 String periodPrefix) throws IOException {
-        if (slideFiles == null || slideFiles.isEmpty()) {
-            return null;
-        }
+        if (slideFiles == null || slideFiles.isEmpty()) return null;
 
-        float density = Math.max(1f, context.getResources().getDisplayMetrics().density);
         PdfDocument doc = new PdfDocument();
         List<File> includedFiles = new ArrayList<>();
+        ProceduralPatternRenderer patternRenderer = new ProceduralPatternRenderer();
         Paint bgPaint = new Paint();
-        Paint gridPaint = new Paint();
-        gridPaint.setColor(0x16FFFFFF);
-        gridPaint.setStrokeWidth(1.5f);
         Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         strokePaint.setStyle(Paint.Style.STROKE);
         strokePaint.setStrokeCap(Paint.Cap.ROUND);
@@ -95,12 +80,9 @@ public final class PdfExporter {
 
         int pdfPageNum = 0;
         try {
-            for (int i = 0; i < slideFiles.size(); i++) {
-                File f = slideFiles.get(i);
+            for (File f : slideFiles) {
                 SlideData slide = repo.readSlideFile(f, f.getName(), subjectFolder, f.getName(), true);
-                if (slide == null || !slide.hasVisibleInk()) {
-                    continue;
-                }
+                if (slide == null || !slide.hasVisibleInk()) continue;
 
                 pdfPageNum++;
                 PdfDocument.PageInfo info = new PdfDocument.PageInfo.Builder(PDF_PAGE_W, PDF_PAGE_H, pdfPageNum).create();
@@ -109,22 +91,10 @@ public final class PdfExporter {
                 canvas.save();
                 canvas.scale(PDF_SCALE, PDF_SCALE);
 
-                bgPaint.setColor(slide.backgroundColor);
+                bgPaint.setColor(slide.style.backgroundColor);
                 canvas.drawRect(0f, 0f, VIRTUAL_W, VIRTUAL_H, bgPaint);
 
-                CanvasPattern pat = slide.pattern != null ? slide.pattern : CanvasPattern.PLAIN;
-                if (pat != CanvasPattern.PLAIN) {
-                    PatternRenderer.drawPattern(canvas, (int) VIRTUAL_W, (int) VIRTUAL_H,
-                            density, slide.backgroundColor, pat);
-                } else if (slide.gridEnabled) {
-                    float step = 60f;
-                    for (float x = step; x < VIRTUAL_W; x += step) {
-                        canvas.drawLine(x, 0f, x, VIRTUAL_H, gridPaint);
-                    }
-                    for (float y = step; y < VIRTUAL_H; y += step) {
-                        canvas.drawLine(0f, y, VIRTUAL_W, y, gridPaint);
-                    }
-                }
+                patternRenderer.drawForPdf(canvas, VIRTUAL_W, VIRTUAL_H, slide.style);
 
                 for (int sIdx = 0; sIdx < slide.strokes.size(); sIdx++) {
                     Stroke st = slide.strokes.get(sIdx);
@@ -141,9 +111,7 @@ public final class PdfExporter {
                 includedFiles.add(f);
             }
 
-            if (pdfPageNum == 0) {
-                return null;
-            }
+            if (pdfPageNum == 0) return null;
 
             File finalDir = resolveFinalPdfsDir(context);
             String safePeriod = PeriodSchedule.sanitizeFileTag(periodPrefix);
@@ -174,10 +142,7 @@ public final class PdfExporter {
         } catch (OutOfMemoryError oom) {
             throw new IOException("Low memory during PDF generation", oom);
         } finally {
-            try {
-                doc.close();
-            } catch (Throwable ignored) {
-            }
+            try { doc.close(); } catch (Throwable ignored) {}
         }
     }
 
@@ -187,15 +152,11 @@ public final class PdfExporter {
             byte[] buf = new byte[8192];
             try (FileInputStream fis = new FileInputStream(file)) {
                 int n;
-                while ((n = fis.read(buf)) > 0) {
-                    md.update(buf, 0, n);
-                }
+                while ((n = fis.read(buf)) > 0) md.update(buf, 0, n);
             }
             byte[] digest = md.digest();
             StringBuilder sb = new StringBuilder(digest.length * 2);
-            for (byte b : digest) {
-                sb.append(String.format(Locale.US, "%02x", b & 0xff));
-            }
+            for (byte b : digest) sb.append(String.format(Locale.US, "%02x", b & 0xff));
             return sb.toString();
         } catch (Throwable e) {
             return "";

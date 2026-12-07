@@ -13,6 +13,7 @@ import android.widget.PopupWindow;
 import android.widget.TextView;
 import com.classroom.liteboard.R;
 import com.classroom.liteboard.model.CanvasPattern;
+import com.classroom.liteboard.model.CanvasStyleState;
 import com.classroom.liteboard.util.AppPrefs;
 
 public final class ToolbarPopupHelper {
@@ -28,7 +29,7 @@ public final class ToolbarPopupHelper {
     };
 
     public interface OnBackgroundSelected {
-        void onSelected(int color, boolean gridEnabled, CanvasPattern pattern);
+        void onSelected(CanvasStyleState newStyle, boolean persistBasePreference);
     }
 
     public interface OnPenChanged {
@@ -47,17 +48,12 @@ public final class ToolbarPopupHelper {
     private ToolbarPopupHelper() {}
 
     public static PopupWindow showBackgroundPopup(final Activity act, View anchor,
-                                                  final int currentBg, final boolean currentGrid,
-                                                  final CanvasPattern currentPattern,
+                                                  final CanvasStyleState currentStyle,
                                                   final OnBackgroundSelected listener) {
-        if (act.isFinishing() || act.isDestroyed()) return null;
+        if (act.isFinishing() || act.isDestroyed() || currentStyle == null) return null;
         final int dp = Math.max(1, (int) act.getResources().getDisplayMetrics().density);
         LinearLayout root = createPanel(act, dp, "Background setting");
         final PopupWindow[] ref = new PopupWindow[1];
-
-        final boolean[] gridState = {currentGrid};
-        final int[] bgState = {currentBg};
-        final CanvasPattern[] patState = {currentPattern != null ? currentPattern : CanvasPattern.PLAIN};
 
         LinearLayout gridBox = new LinearLayout(act);
         gridBox.setOrientation(LinearLayout.VERTICAL);
@@ -69,12 +65,11 @@ public final class ToolbarPopupHelper {
             rowLayout.setGravity(Gravity.CENTER);
             for (int col = 0; col < 4; col++) {
                 final int c = BG_COLORS[row * 4 + col];
-                View dot = makeSwatch(act, dp, c, c == currentBg);
+                View dot = makeSwatch(act, dp, c, c == currentStyle.backgroundColor);
                 dot.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
-                        bgState[0] = c;
-                        listener.onSelected(bgState[0], gridState[0], patState[0]);
+                        listener.onSelected(currentStyle.withBackgroundColor(c), true);
                         safeDismiss(ref[0]);
                     }
                 });
@@ -84,7 +79,7 @@ public final class ToolbarPopupHelper {
         }
         root.addView(gridBox);
 
-        // Pattern row: Plain, Ruled, Graph, Dot-Grid
+        // Pattern row: Plain, Ruled, Graph (one-time per slide), Dot-Grid
         LinearLayout patRow = new LinearLayout(act);
         patRow.setOrientation(LinearLayout.HORIZONTAL);
         patRow.setGravity(Gravity.CENTER);
@@ -97,15 +92,16 @@ public final class ToolbarPopupHelper {
 
         for (int i = 0; i < patterns.length; i++) {
             final CanvasPattern pMode = patterns[i];
-            boolean active = (patState[0] == pMode);
+            boolean active = (currentStyle.pattern == pMode);
             Button pb = makeTabButton(act, dp, patLabels[i], active);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, 36 * dp, 1f);
             lp.setMargins(3 * dp, 0, 3 * dp, 0);
             pb.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    patState[0] = pMode;
-                    listener.onSelected(bgState[0], gridState[0], patState[0]);
+                    // Graph is strictly one-time per slide (never persisted as default for '+' slides)
+                    boolean persist = (pMode != CanvasPattern.GRAPH);
+                    listener.onSelected(currentStyle.withPattern(pMode), persist);
                     safeDismiss(ref[0]);
                 }
             });
@@ -113,12 +109,16 @@ public final class ToolbarPopupHelper {
         }
         root.addView(patRow);
 
-        Button gridBtn = makeFlatActionButton(act, dp, currentGrid ? "Grid Lines: ON" : "Grid Lines: OFF");
+        Button gridBtn = makeFlatActionButton(act, dp,
+                currentStyle.gridEnabled ? "Grid Lines: ON" : "Grid Lines: OFF");
         gridBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                gridState[0] = !gridState[0];
-                listener.onSelected(bgState[0], gridState[0], patState[0]);
+                boolean nextGrid = !currentStyle.gridEnabled;
+                CanvasStyleState updated = new CanvasStyleState(
+                        currentStyle.backgroundColor, nextGrid,
+                        currentStyle.pattern == CanvasPattern.GRAPH ? CanvasPattern.PLAIN : currentStyle.pattern);
+                listener.onSelected(updated, true);
                 safeDismiss(ref[0]);
             }
         });
@@ -304,7 +304,7 @@ public final class ToolbarPopupHelper {
                                               final OnEraserChanged listener) {
         if (act.isFinishing() || act.isDestroyed()) return null;
         final int dp = Math.max(1, (int) act.getResources().getDisplayMetrics().density);
-        LinearLayout root = createPanel(act, dp, "Eraser (Palm auto-erases)");
+        LinearLayout root = createPanel(act, dp, "Eraser (2-finger zoom/pan active)");
         final boolean[] strokeMode = {isStrokeEraser};
         final float[] size = {currentSize};
 

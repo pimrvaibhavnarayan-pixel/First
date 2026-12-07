@@ -4,9 +4,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Lightweight vector representation of a single whiteboard slide.
- * Stores per-slide backgroundColor, gridEnabled, and pattern (CanvasPattern)
- * so mixed-pattern slides render identically on screen and in exported PDFs.
+ * Vector model of a single whiteboard slide, holding decoupled CanvasStyleState
+ * and chronological vector strokes.
  */
 public final class SlideData {
     public static final int DEFAULT_BG_COLOR = 0xFF333E3E;
@@ -14,9 +13,7 @@ public final class SlideData {
 
     public final String slideId;
     public int pageNumber;
-    public int backgroundColor;
-    public boolean gridEnabled;
-    public CanvasPattern pattern;
+    public CanvasStyleState style;
     public long createdAtMs;
     public long updatedAtMs;
     public long exportedAtMs;
@@ -29,13 +26,11 @@ public final class SlideData {
 
     public final List<Stroke> strokes;
 
-    public SlideData(String slideId, int pageNumber, int backgroundColor, boolean gridEnabled,
-                     CanvasPattern pattern, String periodFolder, long nowMs) {
+    public SlideData(String slideId, int pageNumber, CanvasStyleState style,
+                     String periodFolder, long nowMs) {
         this.slideId = slideId;
         this.pageNumber = pageNumber;
-        this.backgroundColor = backgroundColor;
-        this.gridEnabled = gridEnabled;
-        this.pattern = pattern != null ? pattern : CanvasPattern.PLAIN;
+        this.style = style != null ? style : new CanvasStyleState(DEFAULT_BG_COLOR, true, CanvasPattern.PLAIN);
         this.periodFolder = (periodFolder != null && !periodFolder.isEmpty()) ? periodFolder : "OtherTeacherJunk";
         this.createdAtMs = nowMs;
         this.updatedAtMs = nowMs;
@@ -48,7 +43,7 @@ public final class SlideData {
     }
 
     public boolean isStaticGraph() {
-        return pattern == CanvasPattern.GRAPH;
+        return style != null && style.isStaticLockedGraph();
     }
 
     public boolean hasVisibleInk() {
@@ -69,8 +64,7 @@ public final class SlideData {
     }
 
     public SlideData snapshotForIo() {
-        SlideData copy = new SlideData(slideId, pageNumber, backgroundColor, gridEnabled,
-                pattern, periodFolder, createdAtMs);
+        SlideData copy = new SlideData(slideId, pageNumber, style.copy(), periodFolder, createdAtMs);
         copy.updatedAtMs = updatedAtMs;
         copy.exportedAtMs = exportedAtMs;
         copy.savedFileName = savedFileName;

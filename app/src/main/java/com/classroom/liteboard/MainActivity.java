@@ -31,6 +31,7 @@ import android.widget.Toast;
 import com.classroom.liteboard.export.ExportCoordinator;
 import com.classroom.liteboard.export.PdfExporter;
 import com.classroom.liteboard.model.CanvasPattern;
+import com.classroom.liteboard.model.CanvasStyleState;
 import com.classroom.liteboard.model.SlideData;
 import com.classroom.liteboard.schedule.PeriodSchedule;
 import com.classroom.liteboard.storage.ExportLogDb;
@@ -46,15 +47,20 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * LiteBoard_Final_2 (LiteBoard.apk)
+ * LiteBoardFinal_3 (LiteBoard.apk)
  *
- * Updates in LiteBoard_Final_2:
- * 1. "Quit Safely" flushes all session pages to persistent period/subject storage, resets active
- *    UI session state so reopening starts at a single blank slide (1/1, PLAIN), and appends any
- *    new pages created in the continuing period in chronological order for PDF bundling.
- * 2. One-time per-slide GRAPH pattern (plus PLAIN, RULED, DOT_GRID) rendered procedurally
- *    with zero Bitmaps/BitmapShaders; locks pan/zoom on GRAPH slides and re-enables on '+'
- *    or non-graph slides while keeping existing background persistence unchanged.
+ * Clean-scratch modular classroom whiteboard for Senses 75IP1000 & Android 8.0+ boards:
+ * 1. Mandatory adaptive + 5-density PNG launcher icons (ic_launcher & ic_launcher_round).
+ * 2. Strict separation of CanvasStyleState from ViewportTransform & GestureController:
+ *    - Grid, Ruled, and Dot-Grid scale & pan smoothly with ink in world space without ever
+ *      resetting or switching background during 2-finger pan/zoom.
+ *    - One-time static Graph template locks pan/zoom at center origin (W/2, H/2) with <----->
+ *      arrows & unlabeled ticks, and resets back to the normal persistent background on '+' or reopen.
+ * 3. Two-finger pinch-zoom & pan work seamlessly in Eraser mode (including Area Eraser) with
+ *    200ms accidental-erase rollback.
+ * 4. "Quit Safely" flushes session slides to the active period's Subject folder and resets active
+ *    UI session state to a single blank 1/1 slide on reopen while appending subsequent pages in
+ *    chronological order for the 15-minute post-period PDF export.
  */
 public final class MainActivity extends Activity implements ExportCoordinator.ActiveSlideProvider {
     private static final int REQ_STORAGE = 1001;
@@ -165,9 +171,6 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
                 slideRepo.flushPendingIoBlocking(1500L);
             }
         }
-        if (boardView != null) {
-            boardView.releaseBitmap();
-        }
     }
 
     @Override
@@ -181,6 +184,14 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
     @Override
     public SlideData snapshotLiveSlide() {
         return boardView != null ? boardView.snapshotCurrentSlide() : null;
+    }
+
+    private CanvasStyleState getDefaultPersistentStyle() {
+        return new CanvasStyleState(
+                AppPrefs.getBackgroundColor(this),
+                AppPrefs.isGridEnabled(this),
+                CanvasPattern.PLAIN
+        );
     }
 
     private void restorePreferences() {
@@ -355,14 +366,16 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
                 SlideData s = boardView.getCurrentSlide();
                 if (s == null) return;
                 activePopup = ToolbarPopupHelper.showBackgroundPopup(
-                        MainActivity.this, btnBg, s.backgroundColor, s.gridEnabled, s.pattern,
+                        MainActivity.this, btnBg, s.style,
                         new ToolbarPopupHelper.OnBackgroundSelected() {
                             @Override
-                            public void onSelected(int color, boolean gridEnabled, CanvasPattern pattern) {
-                                boardView.setBackgroundStyle(color, gridEnabled, pattern);
-                                AppPrefs.saveGridEnabled(MainActivity.this, gridEnabled);
-                                if (pattern == CanvasPattern.GRAPH) {
-                                    // Lock pan/zoom & sync hand icon to 1-finger mode on static graph
+                            public void onSelected(CanvasStyleState newStyle, boolean persistBasePreference) {
+                                boardView.setBackgroundStyle(newStyle);
+                                if (persistBasePreference) {
+                                    AppPrefs.saveBaseBackground(MainActivity.this,
+                                            newStyle.backgroundColor, newStyle.gridEnabled);
+                                }
+                                if (newStyle.isStaticLockedGraph()) {
                                     boardView.setMultiFingerMode(false);
                                 }
                                 refreshHandModeIcon();
@@ -515,12 +528,6 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
         });
     }
 
-    /**
-     * "Quit Safely":
-     * 1) Commits/saves current session slide to its period/subject folder.
-     * 2) Clears active UI session state & resets counter to 1/1 (PLAIN) for next launch,
-     *    while keeping all saved .slb files in the period folder intact for chronological PDF bundling.
-     */
     private void quitSafelyAndResetSession() {
         quittingSafely = true;
         stopPeriodicTimer();
@@ -533,9 +540,7 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
         slideRepo.flushPendingIoBlocking(1500L);
         slideRepo.clearActiveSessionUiState();
 
-        // Reset active UI workspace to single blank slide 1/1 with PLAIN pattern
-        SlideData blank = slideRepo.createNewSlide(SlideData.DEFAULT_BG_COLOR,
-                AppPrefs.isGridEnabled(this), CanvasPattern.PLAIN);
+        SlideData blank = slideRepo.createNewSlide(getDefaultPersistentStyle());
         slideMetaList = slideRepo.listAllMeta();
         currentSlideIndex = 0;
         boardView.setSlide(blank);
@@ -617,9 +622,9 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
 
     private void loadOrCreateSession() {
         slideMetaList = slideRepo.listAllMeta();
-        boolean prefGrid = AppPrefs.isGridEnabled(this);
+        CanvasStyleState defaultStyle = getDefaultPersistentStyle();
         if (slideMetaList.isEmpty()) {
-            SlideData first = slideRepo.createNewSlide(SlideData.DEFAULT_BG_COLOR, prefGrid, CanvasPattern.PLAIN);
+            SlideData first = slideRepo.createNewSlide(defaultStyle);
             slideMetaList = slideRepo.listAllMeta();
             currentSlideIndex = 0;
             boardView.setSlide(first);
@@ -627,7 +632,7 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
             currentSlideIndex = slideMetaList.size() - 1;
             SlideData last = slideRepo.loadSlide(slideMetaList.get(currentSlideIndex).slideId);
             if (last == null) {
-                last = slideRepo.createNewSlide(SlideData.DEFAULT_BG_COLOR, prefGrid, CanvasPattern.PLAIN);
+                last = slideRepo.createNewSlide(defaultStyle);
                 slideMetaList = slideRepo.listAllMeta();
                 currentSlideIndex = slideMetaList.size() - 1;
             }
@@ -640,26 +645,19 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
     /**
      * '+' New Slide:
      * - Finalizes current slide (saving to active period folder if inked).
-     * - Carries current background color, but resets one-time GRAPH mode back to PLAIN
-     *   and re-enables pan/zoom + saved multi-finger preference on the new slide.
+     * - Restores normal persistent background style (CanvasPattern.PLAIN + saved color/grid),
+     *   never sticking in one-time Graph mode, and re-enables pan/zoom automatically.
      */
     private void advanceToFreshSlide() {
         stopPeriodicTimer();
         SlideData prevSnap = boardView.snapshotCurrentSlide();
-        int bg = prevSnap != null ? prevSnap.backgroundColor : SlideData.DEFAULT_BG_COLOR;
-        boolean grid = prevSnap != null ? prevSnap.gridEnabled : AppPrefs.isGridEnabled(this);
-        CanvasPattern nextPat = CanvasPattern.PLAIN;
-        if (prevSnap != null && prevSnap.pattern != null && prevSnap.pattern != CanvasPattern.GRAPH) {
-            nextPat = prevSnap.pattern;
-        }
-
         if (prevSnap != null && prevSnap.hasVisibleInk()) {
             boolean replaceTs = !prevSnap.isFinalized;
             prevSnap.isFinalized = true;
             slideRepo.saveSlideAsync(prevSnap, replaceTs);
         }
 
-        SlideData next = slideRepo.createNewSlide(bg, grid, nextPat);
+        SlideData next = slideRepo.createNewSlide(getDefaultPersistentStyle());
         slideMetaList = slideRepo.listAllMeta();
         currentSlideIndex = slideMetaList.size() - 1;
         boardView.setSlide(next);
@@ -961,7 +959,7 @@ public final class MainActivity extends Activity implements ExportCoordinator.Ac
 
     private void showStorageInfoDialog() {
         String activeDesc = PeriodSchedule.describeCurrentAndNext(this, System.currentTimeMillis());
-        String msg = "Build: LiteBoard_Final_2\n"
+        String msg = "Build: LiteBoardFinal_3\n"
                 + activeDesc + "\n"
                 + "Export Rule: Silent background bundle + Drive upload 15 min after each period ends.\n"
                 + "Quit Safely flushes session pages to period storage & resets reopen canvas to 1/1.\n\n"
