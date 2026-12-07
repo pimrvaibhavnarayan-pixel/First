@@ -9,16 +9,16 @@ import com.classroom.liteboard.model.ViewportTransform;
 import java.util.Arrays;
 
 /**
- * Zero-Bitmap, zero-BitmapShader procedural pattern renderer.
- * - World-space patterns (PLAIN+Grid, RULED, DOT_GRID) render inside ViewportTransform across
- *   the visible virtual bounds so they scale and pan smoothly with the teacher's ink.
- * - Static GRAPH renders in untransformed viewport space with center origin (W/2, H/2),
- *   X/Y axes with double-headed arrows (<----->) at all 4 ends, symmetric outward square grid,
- *   and unlabeled perpendicular tick marks (no numbers or text).
- * - Uses reusable instance-owned float[] buffers (doubling capacity on growth) to avoid GC churn.
+ * Fill-rate & memory-bandwidth optimized zero-Bitmap procedural pattern renderer:
+ * - Pre-blends pattern colors into OPAQUE RGB against the active slide background so GPU
+ *   renders grid/ruled/dot lines without per-pixel alpha-blending read-modify-write overhead.
+ * - PLAIN + Grid ON: static full-screen grid in untransformed screen space (cached in a
+ *   single float[] per viewport size) — never shifts or shrinks when fingers pan/zoom ink!
+ * - RULED & DOT_GRID: world-space patterns scaling & panning smoothly with ink.
+ * - GRAPH: static locked 4-quadrant Cartesian graph centered at (W/2, H/2) with double-headed
+ *   arrows (<----->) at all 4 ends and unlabeled perpendicular ticks.
  */
 public final class ProceduralPatternRenderer {
-    // Virtual-world spacings calibrated for 1920x1080 virtual canvas
     public static final float GRID_STEP_VIRTUAL = 60.0f;
     public static final float RULED_STEP_VIRTUAL = 68.0f;
     public static final float DOT_STEP_VIRTUAL = 54.0f;
@@ -30,6 +30,19 @@ public final class ProceduralPatternRenderer {
     private final Paint tickPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     private float[] scratchFloats = new float[2048];
+
+    // Cached static screen-space grid buffer for PLAIN + Grid ON (zero per-frame loop!)
+    private int cachedPlainW = -1;
+    private int cachedPlainH = -1;
+    private float[] cachedPlainGridLines;
+
+    // Cached static screen-space buffers for locked GRAPH
+    private int cachedGraphW = -1;
+    private int cachedGraphH = -1;
+    private float cachedGraphDensity = -1f;
+    private float[] cachedGraphGridLines;
+    private float[] cachedGraphTickLines;
+    private float[] cachedGraphAxisLines;
 
     public ProceduralPatternRenderer() {
         linePaint.setStyle(Paint.Style.STROKE);
@@ -48,12 +61,34 @@ public final class ProceduralPatternRenderer {
         return (0.2126 * r + 0.7152 * g + 0.0722 * b) > 0.45;
     }
 
-    public static int resolvePatternColor(int bgColor) {
-        return isLightBackground(bgColor) ? 0x26000000 : 0x2EFFFFFF;
+    /**
+     * Pre-blends a subtle overlay color onto opaque bgColor so the GPU writes opaque pixels
+     * directly with zero framebuffer alpha-blending read-modify-write bandwidth cost.
+     */
+    private static int blendOpaque(int bgColor, int fgRgb, float alpha) {
+        float inv = 1.0f - alpha;
+        int r = Math.min(255, Math.max(0, Math.round(Color.red(bgColor) * inv + Color.red(fgRgb) * alpha)));
+        int g = Math.min(255, Math.max(0, Math.round(Color.green(bgColor) * inv + Color.green(fgRgb) * alpha)));
+        int b = Math.min(255, Math.max(0, Math.round(Color.blue(bgColor) * inv + Color.blue(fgRgb) * alpha)));
+        return Color.rgb(r, g, b);
     }
 
-    public static int resolveAxisColor(int bgColor) {
-        return isLightBackground(bgColor) ? 0x66111111 : 0x73FFFFFF;
+    public static int resolveOpaqueGridColor(int bgColor) {
+        return isLightBackground(bgColor)
+                ? blendOpaque(bgColor, 0xFF000000, 0.12f)
+                : blendOpaque(bgColor, 0xFFFFFFFF, 0.11f);
+    }
+
+    public static int resolveOpaquePatternColor(int bgColor) {
+        return isLightBackground(bgColor)
+                ? blendOpaque(bgColor, 0xFF000000, 0.16f)
+                : blendOpaque(bgColor, 0xFFFFFFFF, 0.18f);
+    }
+
+    public static int resolveOpaqueAxisColor(int bgColor) {
+        return isLightBackground(bgColor)
+                ? blendOpaque(bgColor, 0xFF111111, 0.42f)
+                : blendOpaque(bgColor, 0xFFFFFFFF, 0.46f);
     }
 
     private float[] ensureBuffer(int requiredFloats) {
@@ -65,14 +100,50 @@ public final class ProceduralPatternRenderer {
     }
 
     /**
-     * Draws world-space patterns (Grid, Ruled, Dot-Grid) inside an already-transformed Canvas
-     * so they pan and pinch-zoom smoothly with the ink across any visible viewport rectangle.
+     * Static full-screen grid for PLAIN + Grid ON (drawn outside ViewportTransform).
+     * Never moves, scales, or shrinks when pinching/panning strokes (matches LiteBoard_Final_1).
+     */
+    public void drawStaticPlainGrid(Canvas canvas, int viewW, int viewH,
+                                    float baseScaleX, float baseScaleY, int bgColor) {
+        if (canvas == null || viewW <= 0 || viewH <= 0) return;
+        if (viewW != cachedPlainW || viewH != cachedPlainH || cachedPlainGridLines == null) {
+            cachedPlainW = viewW;
+            cachedPlainH = viewH;
+            float stepX = Math.max(24f, GRID_STEP_VIRTUAL * baseScaleX);
+            float stepY = Math.max(24f, GRID_STEP_VIRTUAL * baseScaleY);
+            int cols = Math.max(0, (int) Math.floor((viewW - 1f) / stepX));
+            int rows = Math.max(0, (int) Math.floor((viewH - 1f) / stepY));
+            float[] buf = new float[(cols + rows) * 4];
+            int idx = 0;
+            for (int c = 1; c <= cols; c++) {
+                float x = c * stepX;
+                buf[idx++] = x; buf[idx++] = 0f;
+                buf[idx++] = x; buf[idx++] = viewH;
+            }
+            for (int r = 1; r <= rows; r++) {
+                float y = r * stepY;
+                buf[idx++] = 0f;    buf[idx++] = y;
+                buf[idx++] = viewW; buf[idx++] = y;
+            }
+            cachedPlainGridLines = buf;
+        }
+
+        if (cachedPlainGridLines.length > 0) {
+            linePaint.setColor(resolveOpaqueGridColor(bgColor));
+            linePaint.setStrokeWidth(1.5f);
+            canvas.drawLines(cachedPlainGridLines, linePaint);
+        }
+    }
+
+    /**
+     * Draws world-space patterns (RULED and DOT_GRID) inside an already-transformed Canvas
+     * so they scale and pan smoothly with ink. PLAIN grid and GRAPH are drawn in screen space.
      */
     public void drawWorldSpacePattern(Canvas canvas, CanvasStyleState style, ViewportTransform vt,
                                       int viewW, int viewH) {
         if (canvas == null || style == null || vt == null) return;
         CanvasPattern pat = style.pattern;
-        if (pat == CanvasPattern.GRAPH) return; // Graph is rendered statically in screen space
+        if (pat != CanvasPattern.RULED && pat != CanvasPattern.DOT_GRID) return;
 
         float visMinX = vt.screenToVirtualX(0f) - 120f;
         float visMinY = vt.screenToVirtualY(0f) - 120f;
@@ -80,25 +151,52 @@ public final class ProceduralPatternRenderer {
         float visMaxY = vt.screenToVirtualY(viewH) + 120f;
 
         float avgScale = Math.max(0.15f, (vt.getEffectiveScaleX() + vt.getEffectiveScaleY()) * 0.5f);
-        int patColor = resolvePatternColor(style.backgroundColor);
+        int patColor = resolveOpaquePatternColor(style.backgroundColor);
 
         if (pat == CanvasPattern.RULED) {
             drawWorldRuled(canvas, visMinX, visMinY, visMaxX, visMaxY, avgScale, patColor);
-        } else if (pat == CanvasPattern.DOT_GRID) {
+        } else {
             drawWorldDotGrid(canvas, visMinX, visMinY, visMaxX, visMaxY, patColor);
-        } else if (style.gridEnabled) {
-            drawWorldSquareGrid(canvas, visMinX, visMinY, visMaxX, visMaxY, avgScale, patColor);
         }
     }
 
     /**
-     * Draws static, non-pannable 4-quadrant Cartesian Graph in untransformed screen space
-     * centered at (viewW/2, viewH/2) with double-headed arrows (<----->) at all 4 ends
-     * and unlabeled perpendicular tick marks.
+     * Static, non-pannable 4-quadrant Cartesian Graph in untransformed screen space
+     * centered at (W/2, H/2) with double-headed arrows (<----->) at all 4 ends & unlabeled ticks.
      */
     public void drawStaticViewportGraph(Canvas canvas, int viewW, int viewH, float density, int bgColor) {
         if (canvas == null || viewW <= 0 || viewH <= 0) return;
         float d = Math.max(1f, density);
+        if (viewW != cachedGraphW || viewH != cachedGraphH || Math.abs(d - cachedGraphDensity) > 0.01f
+                || cachedGraphAxisLines == null) {
+            rebuildStaticGraphBuffers(viewW, viewH, d);
+        }
+
+        int gridColor = resolveOpaquePatternColor(bgColor);
+        int axisColor = resolveOpaqueAxisColor(bgColor);
+
+        if (cachedGraphGridLines != null && cachedGraphGridLines.length > 0) {
+            linePaint.setColor(gridColor);
+            linePaint.setStrokeWidth(Math.max(1f, 1.1f * d));
+            canvas.drawLines(cachedGraphGridLines, linePaint);
+        }
+        if (cachedGraphTickLines != null && cachedGraphTickLines.length > 0) {
+            tickPaint.setColor(axisColor);
+            tickPaint.setStrokeWidth(Math.max(1.5f, 1.6f * d));
+            canvas.drawLines(cachedGraphTickLines, tickPaint);
+        }
+        if (cachedGraphAxisLines != null && cachedGraphAxisLines.length > 0) {
+            axisPaint.setColor(axisColor);
+            axisPaint.setStrokeWidth(Math.max(2f, 2.4f * d));
+            canvas.drawLines(cachedGraphAxisLines, axisPaint);
+        }
+    }
+
+    private void rebuildStaticGraphBuffers(int viewW, int viewH, float d) {
+        cachedGraphW = viewW;
+        cachedGraphH = viewH;
+        cachedGraphDensity = d;
+
         float step = Math.max(24f, 32f * d);
         float cx = viewW * 0.5f;
         float cy = viewH * 0.5f;
@@ -106,55 +204,39 @@ public final class ProceduralPatternRenderer {
         int halfCols = Math.max(1, (int) Math.floor((cx - step * 0.5f) / step));
         int halfRows = Math.max(1, (int) Math.floor((cy - step * 0.5f) / step));
 
-        int gridColor = resolvePatternColor(bgColor);
-        int axisColor = resolveAxisColor(bgColor);
-
-        // 1. Symmetric outward square grid lines
-        int gridLines = (halfCols * 2) + (halfRows * 2);
-        float[] buf = ensureBuffer(gridLines * 4);
-        int idx = 0;
+        float[] grid = new float[((halfCols * 2) + (halfRows * 2)) * 4];
+        int gIdx = 0;
         for (int k = -halfCols; k <= halfCols; k++) {
             if (k == 0) continue;
             float x = cx + k * step;
-            buf[idx++] = x; buf[idx++] = 0f;
-            buf[idx++] = x; buf[idx++] = viewH;
+            grid[gIdx++] = x; grid[gIdx++] = 0f;
+            grid[gIdx++] = x; grid[gIdx++] = viewH;
         }
         for (int k = -halfRows; k <= halfRows; k++) {
             if (k == 0) continue;
             float y = cy + k * step;
-            buf[idx++] = 0f;    buf[idx++] = y;
-            buf[idx++] = viewW; buf[idx++] = y;
+            grid[gIdx++] = 0f;    grid[gIdx++] = y;
+            grid[gIdx++] = viewW; grid[gIdx++] = y;
         }
-        if (idx > 0) {
-            linePaint.setColor(gridColor);
-            linePaint.setStrokeWidth(Math.max(1f, 1.1f * d));
-            canvas.drawLines(buf, 0, idx, linePaint);
-        }
+        cachedGraphGridLines = grid;
 
-        // 2. Unlabeled perpendicular tick marks along X and Y axes
         float tickHalf = Math.max(4f, 5.5f * d);
-        int tickCount = (halfCols * 2) + (halfRows * 2);
-        buf = ensureBuffer(tickCount * 4);
-        idx = 0;
+        float[] ticks = new float[((halfCols * 2) + (halfRows * 2)) * 4];
+        int tIdx = 0;
         for (int k = -halfCols; k <= halfCols; k++) {
             if (k == 0) continue;
             float x = cx + k * step;
-            buf[idx++] = x; buf[idx++] = cy - tickHalf;
-            buf[idx++] = x; buf[idx++] = cy + tickHalf;
+            ticks[tIdx++] = x; ticks[tIdx++] = cy - tickHalf;
+            ticks[tIdx++] = x; ticks[tIdx++] = cy + tickHalf;
         }
         for (int k = -halfRows; k <= halfRows; k++) {
             if (k == 0) continue;
             float y = cy + k * step;
-            buf[idx++] = cx - tickHalf; buf[idx++] = y;
-            buf[idx++] = cx + tickHalf; buf[idx++] = y;
+            ticks[tIdx++] = cx - tickHalf; ticks[tIdx++] = y;
+            ticks[tIdx++] = cx + tickHalf; ticks[tIdx++] = y;
         }
-        if (idx > 0) {
-            tickPaint.setColor(axisColor);
-            tickPaint.setStrokeWidth(Math.max(1.5f, 1.6f * d));
-            canvas.drawLines(buf, 0, idx, tickPaint);
-        }
+        cachedGraphTickLines = ticks;
 
-        // 3. Intersecting X and Y axes with double-headed arrows (<----->) at all 4 ends
         float margin = Math.max(12f, 16f * d);
         float arrowLen = Math.max(10f, 13f * d);
         float arrowSpread = Math.max(6f, 8f * d);
@@ -164,33 +246,25 @@ public final class ProceduralPatternRenderer {
         float yTop = margin;
         float yBottom = viewH - margin;
 
-        buf = ensureBuffer(40);
-        idx = 0;
-        // X-axis
-        buf[idx++] = xLeft;  buf[idx++] = cy; buf[idx++] = xRight; buf[idx++] = cy;
-        buf[idx++] = xLeft;  buf[idx++] = cy; buf[idx++] = xLeft + arrowLen;  buf[idx++] = cy - arrowSpread;
-        buf[idx++] = xLeft;  buf[idx++] = cy; buf[idx++] = xLeft + arrowLen;  buf[idx++] = cy + arrowSpread;
-        buf[idx++] = xRight; buf[idx++] = cy; buf[idx++] = xRight - arrowLen; buf[idx++] = cy - arrowSpread;
-        buf[idx++] = xRight; buf[idx++] = cy; buf[idx++] = xRight - arrowLen; buf[idx++] = cy + arrowSpread;
-        // Y-axis
-        buf[idx++] = cx; buf[idx++] = yTop;    buf[idx++] = cx; buf[idx++] = yBottom;
-        buf[idx++] = cx; buf[idx++] = yTop;    buf[idx++] = cx - arrowSpread; buf[idx++] = yTop + arrowLen;
-        buf[idx++] = cx; buf[idx++] = yTop;    buf[idx++] = cx + arrowSpread; buf[idx++] = yTop + arrowLen;
-        buf[idx++] = cx; buf[idx++] = yBottom; buf[idx++] = cx - arrowSpread; buf[idx++] = yBottom - arrowLen;
-        buf[idx++] = cx; buf[idx++] = yBottom; buf[idx++] = cx + arrowSpread; buf[idx++] = yBottom - arrowLen;
-
-        axisPaint.setColor(axisColor);
-        axisPaint.setStrokeWidth(Math.max(2f, 2.4f * d));
-        canvas.drawLines(buf, 0, idx, axisPaint);
+        float[] axes = new float[40];
+        int aIdx = 0;
+        axes[aIdx++] = xLeft;  axes[aIdx++] = cy; axes[aIdx++] = xRight; axes[aIdx++] = cy;
+        axes[aIdx++] = xLeft;  axes[aIdx++] = cy; axes[aIdx++] = xLeft + arrowLen;  axes[aIdx++] = cy - arrowSpread;
+        axes[aIdx++] = xLeft;  axes[aIdx++] = cy; axes[aIdx++] = xLeft + arrowLen;  axes[aIdx++] = cy + arrowSpread;
+        axes[aIdx++] = xRight; axes[aIdx++] = cy; axes[aIdx++] = xRight - arrowLen; axes[aIdx++] = cy - arrowSpread;
+        axes[aIdx++] = xRight; axes[aIdx++] = cy; axes[aIdx++] = xRight - arrowLen; axes[aIdx++] = cy + arrowSpread;
+        axes[aIdx++] = cx; axes[aIdx++] = yTop;    axes[aIdx++] = cx; axes[aIdx++] = yBottom;
+        axes[aIdx++] = cx; axes[aIdx++] = yTop;    axes[aIdx++] = cx - arrowSpread; axes[aIdx++] = yTop + arrowLen;
+        axes[aIdx++] = cx; axes[aIdx++] = yTop;    axes[aIdx++] = cx + arrowSpread; axes[aIdx++] = yTop + arrowLen;
+        axes[aIdx++] = cx; axes[aIdx++] = yBottom; axes[aIdx++] = cx - arrowSpread; axes[aIdx++] = yBottom - arrowLen;
+        axes[aIdx++] = cx; axes[aIdx++] = yBottom; axes[aIdx++] = cx + arrowSpread; axes[aIdx++] = yBottom - arrowLen;
+        cachedGraphAxisLines = axes;
     }
 
-    /**
-     * Renders a slide's pattern inside PdfExporter (1920x1080 virtual canvas).
-     */
     public void drawForPdf(Canvas canvas, float virtualW, float virtualH, CanvasStyleState style) {
         if (canvas == null || style == null) return;
         CanvasPattern pat = style.pattern;
-        int patColor = resolvePatternColor(style.backgroundColor);
+        int patColor = resolveOpaquePatternColor(style.backgroundColor);
 
         if (pat == CanvasPattern.GRAPH) {
             drawStaticViewportGraph(canvas, (int) virtualW, (int) virtualH, 1.75f, style.backgroundColor);
@@ -199,46 +273,7 @@ public final class ProceduralPatternRenderer {
         } else if (pat == CanvasPattern.DOT_GRID) {
             drawWorldDotGrid(canvas, 0f, 0f, virtualW, virtualH, patColor);
         } else if (style.gridEnabled) {
-            drawWorldSquareGrid(canvas, 0f, 0f, virtualW, virtualH, 1.0f, patColor);
-        }
-    }
-
-    private void drawWorldSquareGrid(Canvas canvas, float minX, float minY, float maxX, float maxY,
-                                     float avgScale, int color) {
-        float step = GRID_STEP_VIRTUAL;
-        int startCol = (int) Math.floor(minX / step);
-        int endCol = (int) Math.ceil(maxX / step);
-        int startRow = (int) Math.floor(minY / step);
-        int endRow = (int) Math.ceil(maxY / step);
-
-        int cols = Math.max(0, endCol - startCol + 1);
-        int rows = Math.max(0, endRow - startRow + 1);
-        if (cols + rows > 450) {
-            step *= 2f;
-            startCol = (int) Math.floor(minX / step);
-            endCol = (int) Math.ceil(maxX / step);
-            startRow = (int) Math.floor(minY / step);
-            endRow = (int) Math.ceil(maxY / step);
-            cols = Math.max(0, endCol - startCol + 1);
-            rows = Math.max(0, endRow - startRow + 1);
-        }
-
-        float[] buf = ensureBuffer((cols + rows) * 4);
-        int idx = 0;
-        for (int c = startCol; c <= endCol; c++) {
-            float x = c * step;
-            buf[idx++] = x; buf[idx++] = minY;
-            buf[idx++] = x; buf[idx++] = maxY;
-        }
-        for (int r = startRow; r <= endRow; r++) {
-            float y = r * step;
-            buf[idx++] = minX; buf[idx++] = y;
-            buf[idx++] = maxX; buf[idx++] = y;
-        }
-        if (idx > 0) {
-            linePaint.setColor(color);
-            linePaint.setStrokeWidth(1.5f / avgScale);
-            canvas.drawLines(buf, 0, idx, linePaint);
+            drawStaticPlainGrid(canvas, (int) virtualW, (int) virtualH, 1.0f, 1.0f, style.backgroundColor);
         }
     }
 
@@ -279,7 +314,7 @@ public final class ProceduralPatternRenderer {
 
         int cols = Math.max(0, endCol - startCol + 1);
         int rows = Math.max(0, endRow - startRow + 1);
-        if (cols * rows > 16000) {
+        if (cols * rows > 14000) {
             step *= 2f;
             startCol = (int) Math.floor(minX / step);
             endCol = (int) Math.ceil(maxX / step);

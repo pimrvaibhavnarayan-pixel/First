@@ -1,11 +1,14 @@
-# LiteBoardFinal_3 (`LiteBoard.apk`)
+# LiteBoardFinal_3.1 (`LiteBoard.apk`)
 
-Clean-scratch, modular, low-RAM classroom whiteboard (`com.classroom.liteboard`) engineered for Senses `75IP1000` (Android 8.0 API 26, ~512 MB free RAM).
+Hardware-tuned classroom whiteboard (`com.classroom.liteboard`) engineered for 75-inch 4K passive-IR Senses panels (dual-core ARM Cortex-A73, ~500 MB free RAM, Android 8.0–12).
 
-## Core Architecture & Fixes
+## What Changed in `LiteBoardFinal_3.1`
 
-1. **Launcher App Icon (`ic_launcher` & `ic_launcher_round`):** Proper `108dp × 108dp` adaptive icon foreground & background vectors (`mipmap-anydpi-v26/`) paired with anti-aliased PNG raster fallbacks across `mipmap-mdpi` through `mipmap-xxxhdpi`.
-2. **Decoupled `CanvasStyleState` & `ViewportTransform`:** Background color, grid toggle, and template mode (`Plain`, `Ruled`, `Graph`, `Dot-Grid`) are strictly isolated from viewport transform and gesture handling—2-finger pan/zoom never resets or alters the active background.
-3. **World-Space Patterns vs. One-Time Static Graph:** `Grid`, `Ruled`, and `Dot-Grid` scale and pan smoothly with the teacher's ink in world space (zero `Bitmap`/`BitmapShader` allocations). Selecting `Graph` applies a one-time, non-pannable 4-quadrant Cartesian graph centered at `(W/2, H/2)` with double-headed arrows (`<----->`) at all 4 ends and unlabeled tick marks, locking pan/zoom on that slide and resetting back to the normal persistent background when tapping `+` or reopening.
-4. **Full Pan & Zoom in Eraser Mode (Including Area Eraser):** `GestureController` arbitrates 2-finger pinch-zoom and pan before tool dispatch across all 1-finger tools (Thin Pen, Thick Pen, Area Eraser, Stroke Eraser), with a 200ms rollback guard so pinching in Area Eraser mode never punches accidental holes in writing.
-5. **Quit Safely & 15-Minute Post-Period Chronological PDF Export:** Commits session pages to the active period's Subject folder (`Subject 1`..`Subject 7` or `OtherTeacherJunk`), resets UI session state to a single blank `1/1` slide on reopen, and bundles all pages recorded in that period's window in chronological order into `/sdcard/SensesNotes/FinalPDFs/<period>_<timestamp>.pdf`.
+1. **Static Screen-Space Grid in `PLAIN` + Grid ON:** Grid lines stay completely stationary across the full 4K screen while pinch-zooming and panning—only pen strokes scale bigger/smaller and move left/right/up/down (exact pre-`Final_2` behavior for math & notes). `Ruled` and `Dot-Grid` continue scaling/panning with ink in world space; one-time `Graph` stays centered and locked.
+2. **4–5+ Finger Hand Wipe on 75-Inch Passive IR:** Placing a flat hand or 4–5+ fingers on the panel immediately activates Hand/Palm Erase across the fingers' bounding area (max 3 simultaneous pen strokes, zero pressure queries).
+3. **Locked 45 FPS Pacing & Fill-Rate / Bandwidth / Thermal Optimizations:**
+   - `Choreographer` 45 FPS frame pacer (`22.22 ms` interval) coalesces <6 ms passive IR packets into steady 45 fps frames regardless of CPU burst/throttle.
+   - `getWindow().setBackgroundDrawable(null)` + `LAYER_TYPE_NONE` eliminate a full-screen 4K GPU overdraw pass and avoid ~33 MB offscreen texture allocation.
+   - Pre-blended opaque pattern RGB colors eliminate GPU alpha-blending read-modify-write overhead on grid/ruled/dot lines.
+   - O(1) incremental live stroke `Path` updating + IR micro-jitter filtering cut per-frame CPU tessellation and vertex bandwidth.
+   - Touch-idle yielding in `ExportCoordinator` defers background PDF/upload work while the teacher is actively writing.

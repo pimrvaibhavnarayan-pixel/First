@@ -2,7 +2,10 @@ package com.classroom.liteboard.upload;
 
 import android.content.Context;
 import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.NetworkInfo;
+import android.os.Build;
 import android.util.Base64;
 import com.classroom.liteboard.storage.ExportLogDb;
 import com.classroom.liteboard.util.DailyFileLogger;
@@ -45,10 +48,20 @@ public final class UploadQueueManager {
 
     private UploadQueueManager() {}
 
+    @SuppressWarnings("deprecation")
     public static boolean isOnline(Context context) {
         try {
             ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
             if (cm == null) return false;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                Network active = cm.getActiveNetwork();
+                if (active != null) {
+                    NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+                    if (caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                        return true;
+                    }
+                }
+            }
             NetworkInfo info = cm.getActiveNetworkInfo();
             return info != null && info.isConnected();
         } catch (Throwable e) {
@@ -170,9 +183,7 @@ public final class UploadQueueManager {
             int n;
             while ((n = readFullyChunk(bis, raw)) > 0) {
                 byte[] b64 = Base64.encode(raw, 0, n, Base64.NO_WRAP);
-                for (byte c : b64) {
-                    total += (c == '+' || c == '/' || c == '=') ? 3L : 1L;
-                }
+                for (byte c : b64) total += (c == '+' || c == '/' || c == '=') ? 3L : 1L;
             }
         }
         return total;

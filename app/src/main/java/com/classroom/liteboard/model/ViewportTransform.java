@@ -4,9 +4,9 @@ import android.graphics.Canvas;
 import com.classroom.liteboard.export.PdfExporter;
 
 /**
- * Encapsulates the 2D viewport transform between screen coordinates and 1920x1080 virtual
- * world coordinates. Supports locking at identity (1.0x, 0, 0) for static Graph slides
- * while allowing full pan & pinch-zoom across all tools (pens AND erasers) on other slides.
+ * 2D viewport transform between screen pixels and 1920x1080 virtual world space.
+ * Supports locking at identity (1.0x, 0, 0) for static Graph slides while allowing
+ * pan & pinch-zoom across all tools (pens AND erasers) on other slides.
  */
 public final class ViewportTransform {
     public static final float MIN_ZOOM = 0.35f;
@@ -43,16 +43,12 @@ public final class ViewportTransform {
         this.panY = 0.0f;
     }
 
-    public float getZoomScale() {
-        return zoomScale;
+    public float getBaseScaleX() {
+        return baseScaleX;
     }
 
-    public float getPanX() {
-        return panX;
-    }
-
-    public float getPanY() {
-        return panY;
+    public float getBaseScaleY() {
+        return baseScaleY;
     }
 
     public float getEffectiveScaleX() {

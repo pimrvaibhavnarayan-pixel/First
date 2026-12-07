@@ -1,8 +1,8 @@
 package com.classroom.liteboard.model;
 
 /**
- * Encapsulates a slide's visual background style (color + grid toggle + pattern).
- * Completely isolated from ViewportTransform and GestureController so pan/zoom or
+ * Immutable per-slide visual background style (color + grid toggle + pattern).
+ * Strictly isolated from ViewportTransform and GestureController so pan/zoom or
  * multi-touch gestures can never alter or reset the active background.
  */
 public final class CanvasStyleState {

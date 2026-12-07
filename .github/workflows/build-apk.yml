@@ -1,4 +1,4 @@
-name: Build Signed LiteBoardFinal_3 APK
+name: Build Signed LiteBoardFinal_3.1 APK
 
 on:
   push:
@@ -63,7 +63,7 @@ jobs:
       - name: Assemble signed release APK
         run: gradle assembleRelease --no-daemon --stacktrace
 
-      - name: Verify APK signature (v1 + v2 for Android 8.0 API 26)
+      - name: Verify APK signature (v1 + v2 for Android 8.0-12)
         shell: bash
         run: |
           APK_PATH="app/build/outputs/apk/release/app-release.apk"
@@ -77,7 +77,7 @@ jobs:
       - name: Upload signed APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: LiteBoardFinal_3
+          name: LiteBoardFinal_3.1
           path: |
             dist/LiteBoard.apk
             dist/LiteBoard.apk.sha256

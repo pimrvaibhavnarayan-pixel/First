@@ -2,11 +2,11 @@ package com.classroom.liteboard.model;
 
 /**
  * Per-slide background template mode (zero Bitmap / BitmapShader allocations):
- * - PLAIN: solid background (with optional world-space square Grid overlay).
+ * - PLAIN: solid background + optional STATIC screen-space grid (only ink zooms/pans).
  * - RULED: horizontal lines in world space (scales & pans smoothly with ink).
  * - DOT_GRID: uniform dots in world space (scales & pans smoothly with ink).
  * - GRAPH: one-time static, non-pannable 4-quadrant Cartesian graph centered at (W/2, H/2)
- *   with double-headed arrows (<----->) at all 4 axis ends and unlabeled tick marks.
+ *   with double-headed arrows (<----->) at all 4 ends and unlabeled tick marks.
  */
 public enum CanvasPattern {
     PLAIN(0),

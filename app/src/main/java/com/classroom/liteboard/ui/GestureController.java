@@ -1,21 +1,18 @@
 package com.classroom.liteboard.ui;
 
 import android.view.MotionEvent;
+import com.classroom.liteboard.export.ExportCoordinator;
 import com.classroom.liteboard.model.ViewportTransform;
 
 /**
- * Clean, isolated multi-touch gesture state machine.
- *
- * Guarantees:
- * 1. Completely decoupled from CanvasStyleState — gestures NEVER mutate background color,
- *    grid toggle, or pattern.
- * 2. Two-finger pinch-zoom and directional pan work seamlessly across ALL 1-finger tools,
- *    including Area Eraser and Stroke Eraser, as well as Thin Pen and Thick Pen.
- * 3. Tracks pointers by persistent pointerId (via findPointerIndex) so lifting either finger
- *    never causes pointer index out-of-bounds or jumpy pan deltas.
- * 4. Includes a 200ms grace rollback: if finger #1 starts an erase or dot stroke and finger #2
- *    lands within 200ms for a pinch/pan, the brief accidental touch is rolled back cleanly
- *    before entering PAN_ZOOM.
+ * Passive-IR optimized multi-touch gesture state machine for 75-inch 4K panels:
+ * - Zero pressure queries (passive IR has no pressure sensitivity).
+ * - Multi-finger Hand/Palm Erase: placing a flat hand or 4–5+ fingers on the 75" board
+ *   immediately triggers PALM_ERASE (since simultaneous writing caps at 3 fingers), so
+ *   wiping with 4 or 5 fingers erases cleanly across the panel without false triggers on 1–3 fingers.
+ * - Two-finger pinch-zoom & pan work across ALL 1-finger tools (Thin Pen, Thick Pen,
+ *   Area Eraser, Stroke Eraser) with 200ms rollback protection.
+ * - Signals ExportCoordinator.markTouchActive() so background PDF/Drive threads yield to live writing.
  */
 public final class GestureController {
     public enum Mode {
@@ -33,7 +30,6 @@ public final class GestureController {
         int getViewWidth();
         int getViewHeight();
 
-        // Pen actions
         void onPenDown(int pointerId, float screenX, float screenY);
         void onPenPointerDown(int pointerId, float screenX, float screenY);
         void onPenMove(MotionEvent event);
@@ -41,23 +37,21 @@ public final class GestureController {
         void onPenUpAll(MotionEvent event);
         void onCancelBriefPenTouches(int maxPointCount);
 
-        // Eraser actions (Area & Stroke)
         void onEraseStart(int pointerId, float screenX, float screenY);
         void onEraseMove(MotionEvent event, int pointerId);
         void onEraseFinish(boolean commit);
         void onEraseRollback();
 
-        // Palm erase actions
         void onPalmEraseMove(MotionEvent event);
         void onPalmEraseFinish();
 
         void onViewportTransformed();
     }
 
-    private static final float PALM_TOUCH_MAJOR_THRESHOLD = 105f;
-    private static final float PALM_TOUCH_MINOR_THRESHOLD = 85f;
-    private static final float PALM_SIZE_THRESHOLD = 0.45f;
-    private static final float PALM_CLUSTER_MAX_SPAN = 420f;
+    // Conservative single-object IR occlusion thresholds (never triggered by normal fingertips/stylus)
+    private static final float IR_PALM_MAJOR_THRESHOLD = 135f;
+    private static final float IR_PALM_SIZE_THRESHOLD = 0.58f;
+    private static final int MULTI_FINGER_HAND_ERASE_MIN_POINTERS = 4;
     private static final long TWO_FINGER_GRACE_MS = 200L;
 
     private final Host host;
@@ -93,6 +87,9 @@ public final class GestureController {
         int viewH = host.getViewHeight();
         if (viewW <= 0 || viewH <= 0) return true;
 
+        // Lightweight volatile write so background PDF/Drive threads yield during live writing
+        ExportCoordinator.markTouchActive();
+
         try {
             int action = event.getActionMasked();
             int actionIndex = event.getActionIndex();
@@ -102,11 +99,11 @@ public final class GestureController {
             ViewportTransform vt = host.getViewportTransform();
             boolean allowPanZoom = !vt.isLocked() && !host.isMultiFingerWritingEnabled();
 
-            // 1. Palm / hand contact overrides any mode
+            // 1. Hand / 4-5+ Finger Multi-Touch Palm Erase (works in ANY tool on 75" 4K passive IR)
             if (mode != Mode.PALM_ERASE && (action == MotionEvent.ACTION_DOWN
                     || action == MotionEvent.ACTION_POINTER_DOWN
                     || action == MotionEvent.ACTION_MOVE)) {
-                if (isPalmContact(event)) {
+                if (isHandOrPalmEraseContact(event, pointerCount)) {
                     abortCurrentToolBeforePalm();
                     mode = Mode.PALM_ERASE;
                 }
@@ -122,7 +119,7 @@ public final class GestureController {
                 return true;
             }
 
-            // 2. Two-finger Pinch-Zoom & Pan in ANY 1-finger tool (Pens AND Area/Stroke Erasers!)
+            // 2. Two-finger Pinch-Zoom & Pan in ANY 1-finger tool (Pens AND Area/Stroke Erasers)
             if (allowPanZoom && action == MotionEvent.ACTION_POINTER_DOWN && pointerCount == 2) {
                 long elapsed = System.currentTimeMillis() - gestureStartMs;
                 if (mode == Mode.DRAW) {
@@ -133,7 +130,6 @@ public final class GestureController {
                     }
                 } else if (mode == Mode.ERASE) {
                     if (elapsed < TWO_FINGER_GRACE_MS) {
-                        // Roll back any accidental erase from the first finger before 2nd finger landed
                         host.onEraseRollback();
                     } else {
                         host.onEraseFinish(true);
@@ -161,16 +157,37 @@ public final class GestureController {
                 return true;
             }
 
-            // 4. Pen Drawing (1-finger or 3-finger simultaneous)
+            // 4. Pen Drawing (1-finger or up to 3-finger simultaneous writing)
             handlePen(event, action, actionIndex);
         } catch (IllegalArgumentException ignoredPointerRace) {
         }
         return true;
     }
 
+    /**
+     * Passive-IR hand/palm detector (never calls getPressure()):
+     * - 4 or 5+ simultaneous fingers on the 75" panel -> instant Hand/Palm Erase.
+     * - Hardware TOOL_TYPE_ERASER or large solid IR block occlusion -> Palm Erase.
+     */
+    private boolean isHandOrPalmEraseContact(MotionEvent event, int pointerCount) {
+        if (pointerCount >= MULTI_FINGER_HAND_ERASE_MIN_POINTERS) {
+            return true;
+        }
+        for (int i = 0; i < pointerCount; i++) {
+            if (event.getToolType(i) == MotionEvent.TOOL_TYPE_ERASER) {
+                return true;
+            }
+            if (event.getTouchMajor(i) >= IR_PALM_MAJOR_THRESHOLD
+                    || event.getSize(i) >= IR_PALM_SIZE_THRESHOLD) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void abortCurrentToolBeforePalm() {
         if (mode == Mode.DRAW) {
-            host.onCancelBriefPenTouches(6);
+            host.onCancelBriefPenTouches(8);
         } else if (mode == Mode.ERASE) {
             host.onEraseRollback();
         }
@@ -194,8 +211,6 @@ public final class GestureController {
                 if (event.getPointerCount() >= 2) {
                     panId0 = event.getPointerId(0);
                     panId1 = event.getPointerId(1);
-                    idx0 = 0;
-                    idx1 = 1;
                     prevMidX = (event.getX(0) + event.getX(1)) * 0.5f;
                     prevMidY = (event.getY(0) + event.getY(1)) * 0.5f;
                     prevSpan = distance(event.getX(0), event.getY(0), event.getX(1), event.getY(1));
@@ -298,37 +313,6 @@ public final class GestureController {
                 reset();
                 break;
         }
-    }
-
-    private boolean isPalmContact(MotionEvent event) {
-        int count = event.getPointerCount();
-        ViewportTransform vt = host.getViewportTransform();
-        for (int i = 0; i < count; i++) {
-            if (event.getToolType(i) == MotionEvent.TOOL_TYPE_ERASER) {
-                return true;
-            }
-            if (event.getTouchMajor(i) >= PALM_TOUCH_MAJOR_THRESHOLD
-                    || event.getTouchMinor(i) >= PALM_TOUCH_MINOR_THRESHOLD
-                    || event.getSize(i) >= PALM_SIZE_THRESHOLD) {
-                return true;
-            }
-        }
-        if (count >= 4) {
-            float minX = Float.MAX_VALUE, maxX = -Float.MAX_VALUE;
-            float minY = Float.MAX_VALUE, maxY = -Float.MAX_VALUE;
-            for (int i = 0; i < count; i++) {
-                float vx = vt.screenToVirtualX(event.getX(i));
-                float vy = vt.screenToVirtualY(event.getY(i));
-                if (vx < minX) minX = vx;
-                if (vx > maxX) maxX = vx;
-                if (vy < minY) minY = vy;
-                if (vy > maxY) maxY = vy;
-            }
-            if ((maxX - minX) <= PALM_CLUSTER_MAX_SPAN && (maxY - minY) <= PALM_CLUSTER_MAX_SPAN) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static float distance(float x1, float y1, float x2, float y2) {

@@ -79,7 +79,6 @@ public final class ToolbarPopupHelper {
         }
         root.addView(gridBox);
 
-        // Pattern row: Plain, Ruled, Graph (one-time per slide), Dot-Grid
         LinearLayout patRow = new LinearLayout(act);
         patRow.setOrientation(LinearLayout.HORIZONTAL);
         patRow.setGravity(Gravity.CENTER);
@@ -99,7 +98,6 @@ public final class ToolbarPopupHelper {
             pb.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    // Graph is strictly one-time per slide (never persisted as default for '+' slides)
                     boolean persist = (pMode != CanvasPattern.GRAPH);
                     listener.onSelected(currentStyle.withPattern(pMode), persist);
                     safeDismiss(ref[0]);
@@ -304,7 +302,7 @@ public final class ToolbarPopupHelper {
                                               final OnEraserChanged listener) {
         if (act.isFinishing() || act.isDestroyed()) return null;
         final int dp = Math.max(1, (int) act.getResources().getDisplayMetrics().density);
-        LinearLayout root = createPanel(act, dp, "Eraser (2-finger zoom/pan active)");
+        LinearLayout root = createPanel(act, dp, "Eraser (4-5 finger hand wipe active)");
         final boolean[] strokeMode = {isStrokeEraser};
         final float[] size = {currentSize};
 
@@ -399,11 +397,8 @@ public final class ToolbarPopupHelper {
 
     private static void safeDismiss(PopupWindow pw) {
         try {
-            if (pw != null && pw.isShowing()) {
-                pw.dismiss();
-            }
-        } catch (Throwable ignored) {
-        }
+            if (pw != null && pw.isShowing()) pw.dismiss();
+        } catch (Throwable ignored) {}
     }
 
     private static void addMenuItem(Activity act, LinearLayout parent, int dp, String label, final Runnable onClick) {
@@ -439,11 +434,8 @@ public final class ToolbarPopupHelper {
         GradientDrawable gd = new GradientDrawable();
         gd.setShape(GradientDrawable.OVAL);
         gd.setColor(color);
-        if (selected) {
-            gd.setStroke(3 * dp, 0xFF3B8AF7);
-        } else {
-            gd.setStroke(1 * dp, 0x55FFFFFF);
-        }
+        if (selected) gd.setStroke(3 * dp, 0xFF3B8AF7);
+        else gd.setStroke(1 * dp, 0x55FFFFFF);
         v.setBackground(gd);
         int sz = 30 * dp;
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(sz, sz);

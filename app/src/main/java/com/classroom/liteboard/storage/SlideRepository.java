@@ -91,16 +91,14 @@ public final class SlideRepository {
     private SlideRepository(Context appContext) {
         this.appContext = appContext;
         this.internalMetaDir = new File(appContext.getFilesDir(), "slides_v5");
-        if (!internalMetaDir.exists()) {
-            internalMetaDir.mkdirs();
-        }
+        if (!internalMetaDir.exists()) internalMetaDir.mkdirs();
         this.indexFile = new File(internalMetaDir, "index.tsv");
         this.ioExecutor = Executors.newSingleThreadExecutor(new ThreadFactory() {
             @Override
             public Thread newThread(Runnable r) {
                 Thread t = new Thread(r, "LiteBoard-SlideIO");
                 t.setDaemon(true);
-                t.setPriority(Thread.MIN_PRIORITY + 1);
+                t.setPriority(Thread.MIN_PRIORITY);
                 return t;
             }
         });
@@ -199,9 +197,7 @@ public final class SlideRepository {
             } else {
                 long nowMs = System.currentTimeMillis();
                 PeriodSchedule.ResolvedSlot active = PeriodSchedule.resolveActiveSlot(appContext, nowMs);
-                if (active.isNoSave) {
-                    return oldFileName != null ? oldFileName : "";
-                }
+                if (active.isNoSave) return oldFileName != null ? oldFileName : "";
                 targetFolder = active.folderName;
 
                 boolean oldBelongsToFrozenPastPeriod = false;
@@ -244,14 +240,11 @@ public final class SlideRepository {
 
             if (shouldDeleteOld && oldFolder != null && !oldFolder.isEmpty()) {
                 File oldFile = new File(getSubjectDir(oldFolder), oldFileName);
-                if (oldFile.exists() && !oldFileName.startsWith("deleted_")) {
-                    oldFile.delete();
-                }
+                if (oldFile.exists() && !oldFileName.startsWith("deleted_")) oldFile.delete();
             }
 
             long preservedExported = existing != null
-                    ? Math.max(existing.exportedAtMs, snapshot.exportedAtMs)
-                    : snapshot.exportedAtMs;
+                    ? Math.max(existing.exportedAtMs, snapshot.exportedAtMs) : snapshot.exportedAtMs;
             boolean finalFlag = alreadyFinalized || snapshot.isFinalized;
 
             SlideMeta updated = new SlideMeta(
@@ -327,9 +320,7 @@ public final class SlideRepository {
         synchronized (lock) {
             SlideMeta meta = metaMap.get(slideId);
             if (meta == null) return null;
-            if (meta.savedFileName == null || meta.savedFileName.isEmpty()) {
-                return fallbackEmptySlide(meta);
-            }
+            if (meta.savedFileName == null || meta.savedFileName.isEmpty()) return fallbackEmptySlide(meta);
             File file = new File(getSubjectDir(meta.periodFolder), meta.savedFileName);
             if (!file.exists()) return fallbackEmptySlide(meta);
             SlideData loaded = readSlideFile(file, meta.slideId, meta.periodFolder, meta.savedFileName, meta.isFinalized);
@@ -351,9 +342,7 @@ public final class SlideRepository {
             for (File f : raw) {
                 if (!f.isFile() || !f.getName().endsWith(".slb")) continue;
                 long fileTs = parseTimestampFromFilename(f.getName(), f.lastModified());
-                if (fileTs >= windowStartMs && fileTs <= windowEndMs) {
-                    matches.add(f);
-                }
+                if (fileTs >= windowStartMs && fileTs <= windowEndMs) matches.add(f);
             }
             sortFilesChronologically(matches);
             return matches;
@@ -393,9 +382,7 @@ public final class SlideRepository {
             int bg = dis.readInt();
             boolean grid = dis.readBoolean();
             CanvasPattern pat = CanvasPattern.PLAIN;
-            if (magic == MAGIC || ver >= 3) {
-                pat = CanvasPattern.fromCode(dis.readInt());
-            }
+            if (magic == MAGIC || ver >= 3) pat = CanvasPattern.fromCode(dis.readInt());
             long created = dis.readLong();
             long updated = dis.readLong();
             long exported = dis.readLong();
@@ -536,16 +523,9 @@ public final class SlideRepository {
                                 CanvasPattern.fromCode(Integer.parseInt(p[4]))
                         );
                         SlideMeta m = new SlideMeta(
-                                p[0],
-                                Integer.parseInt(p[1]),
-                                st,
-                                Long.parseLong(p[5]),
-                                Long.parseLong(p[6]),
-                                Long.parseLong(p[7]),
-                                "1".equals(p[8]),
-                                p[9],
-                                p[10],
-                                "1".equals(p[11])
+                                p[0], Integer.parseInt(p[1]), st,
+                                Long.parseLong(p[5]), Long.parseLong(p[6]), Long.parseLong(p[7]),
+                                "1".equals(p[8]), p[9], p[10], "1".equals(p[11])
                         );
                         metaMap.put(m.slideId, m);
                     } catch (Throwable ignoredLine) {}

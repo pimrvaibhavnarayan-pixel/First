@@ -18,6 +18,11 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+/**
+ * Alarm-free, touch-idle-aware background export & upload coordinator for dual-core ARM boards.
+ * Yields automatically while the teacher is actively writing (waits for >= 3.5s touch idle)
+ * so both Cortex-A73 cores stay dedicated to steady 45 fps vector ink rendering.
+ */
 public final class ExportCoordinator {
     public interface ActiveSlideProvider {
         SlideData snapshotLiveSlide();
@@ -28,7 +33,9 @@ public final class ExportCoordinator {
     }
 
     private static final long TICK_INTERVAL_SECONDS = 60L;
+    private static final long TOUCH_IDLE_THRESHOLD_MS = 3500L;
     private static final AtomicBoolean BUSY = new AtomicBoolean(false);
+    private static volatile long lastTouchActivityMs = 0L;
     private static volatile WeakReference<ActiveSlideProvider> activeProviderRef = new WeakReference<>(null);
     private static volatile ScheduledFuture<?> bgTickerFuture;
 
@@ -43,6 +50,14 @@ public final class ExportCoordinator {
     });
 
     private ExportCoordinator() {}
+
+    public static void markTouchActive() {
+        lastTouchActivityMs = System.currentTimeMillis();
+    }
+
+    private static boolean isUserActivelyDrawing() {
+        return (System.currentTimeMillis() - lastTouchActivityMs) < TOUCH_IDLE_THRESHOLD_MS;
+    }
 
     public static void setActiveSlideProvider(ActiveSlideProvider provider) {
         activeProviderRef = new WeakReference<>(provider);
@@ -65,7 +80,24 @@ public final class ExportCoordinator {
         }
         try {
             bgTickerFuture = BG_EXEC.scheduleWithFixedDelay(new Runnable() {
-                @Override public void run() { runSilentBackgroundSweepBlocking(appCtx); }
+                @Override
+                public void run() {
+                    if (isUserActivelyDrawing()) {
+                        // Defer sweep by 5 seconds so dual-core A73 never stutters mid-stroke
+                        try {
+                            BG_EXEC.schedule(new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (!isUserActivelyDrawing()) {
+                                        runSilentBackgroundSweepBlocking(appCtx);
+                                    }
+                                }
+                            }, 5L, TimeUnit.SECONDS);
+                        } catch (Throwable ignored) {}
+                        return;
+                    }
+                    runSilentBackgroundSweepBlocking(appCtx);
+                }
             }, 5L, TICK_INTERVAL_SECONDS, TimeUnit.SECONDS);
         } catch (Throwable ignored) {}
     }
@@ -74,7 +106,12 @@ public final class ExportCoordinator {
         final Context appCtx = context.getApplicationContext();
         try {
             BG_EXEC.execute(new Runnable() {
-                @Override public void run() { runSilentBackgroundSweepBlocking(appCtx); }
+                @Override
+                public void run() {
+                    if (!isUserActivelyDrawing()) {
+                        runSilentBackgroundSweepBlocking(appCtx);
+                    }
+                }
             });
         } catch (Throwable ignored) {}
     }

@@ -3,10 +3,6 @@ package com.classroom.liteboard.model;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * Vector model of a single whiteboard slide, holding decoupled CanvasStyleState
- * and chronological vector strokes.
- */
 public final class SlideData {
     public static final int DEFAULT_BG_COLOR = 0xFF333E3E;
     public static final int MAX_STROKES_PER_SLIDE = 3000;
@@ -49,9 +45,7 @@ public final class SlideData {
     public boolean hasVisibleInk() {
         for (int i = 0; i < strokes.size(); i++) {
             Stroke s = strokes.get(i);
-            if (s != null && s.count > 0) {
-                return true;
-            }
+            if (s != null && s.count > 0) return true;
         }
         return false;
     }
